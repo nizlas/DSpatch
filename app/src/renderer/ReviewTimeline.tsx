@@ -1266,24 +1266,22 @@ function TimelinePaneView({
     return set;
   }, [isActive, rows, station.place.focus, activeStopSides, activeStopFoci, path]);
   /*
-   * DSP-217 (Niclas, 16 November 2026): a step about unchanged code still points at its lines. In
-   * the active pane, a place of the active step whose range holds no added or removed row gets its
-   * exact lines framed and lightly tinted. A place with any change, mixed or not, keeps only the
-   * diff's marking, also on its unchanged rows; changes elsewhere in the file decide nothing.
+   * DSP-217 (Niclas, 16 November 2026): a step about unchanged code still points at its lines.
+   * Keep those anchors visible for every place this pane can present, not only the active step,
+   * so neighbouring steps do not appear empty when they refer to unchanged code.
    */
   const anchorRows = useMemo(() => {
     const set = new Set<number>();
-    if (!isActive) {
-      return set;
-    }
-    const places = [station.place.focus, ...(activeStopSides.has('base') && activeStopSides.has('target') ? activeStopFoci.filter((focus) => focus.path === path) : [])];
-    for (const place of places) {
-      if (unchangedPlace(rows, place)) {
-        rowsOf(rows, place).indexes.forEach((row) => set.add(row));
+    for (const member of paneStations) {
+      if (member.place.focus.path !== path) {
+        continue;
+      }
+      if (unchangedPlace(rows, member.place.focus)) {
+        rowsOf(rows, member.place.focus).indexes.forEach((row) => set.add(row));
       }
     }
     return set;
-  }, [isActive, rows, station.place.focus, activeStopSides, activeStopFoci, path]);
+  }, [rows, paneStations, path]);
   // The active place's call is marked; the latest navigation's call stays unfolded.
   const fromSet = useMemo(() => (fromHere === null ? new Set<number>() : new Set(rowsOf(rows, fromHere).indexes)), [fromHere, rows]);
   const callRows = useMemo(() => {

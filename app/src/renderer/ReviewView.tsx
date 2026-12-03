@@ -4490,7 +4490,20 @@ function PlaceDecision({
   const locations: CodeLocation[] = marked.ranges.map((range) => ({ path: marked.path, ...range }));
   const where = linesWhere(locations, words);
   const decided = view.accepted + view.exempted;
-  const only = view.held.length === 1 && decided === marked.lines ? (view.held[0]?.decision ?? null) : null;
+  const only = (() => {
+    if (decided !== marked.lines) {
+      return null;
+    }
+    if (view.accepted === marked.lines && view.exempted === 0) {
+      const accepted = view.held.filter((entry) => entry.decision.outcome === 'accepted');
+      return accepted.length > 0 && new Set(accepted.map((entry) => entry.decision.by.kind)).size === 1 ? (accepted[0]?.decision ?? null) : null;
+    }
+    if (view.exempted === marked.lines && view.accepted === 0) {
+      const exempted = view.held.filter((entry) => entry.decision.outcome === 'exempted');
+      return exempted.length > 0 && new Set(exempted.map((entry) => entry.decision.by.kind)).size === 1 ? (exempted[0]?.decision ?? null) : null;
+    }
+    return null;
+  })();
   const status = decided === 0 ? words.decisions.remaining : only !== null ? heldWord(only, words) : words.decisions.partly(view.accepted, view.exempted, marked.lines);
   const byPerson = view.held.some((entry) => entry.decision.by.kind === 'human');
   const earlier = view.held.filter((entry) => entry.decision.scopeUncertain && entry.beyond > 0);
