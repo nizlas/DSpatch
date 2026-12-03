@@ -1545,19 +1545,45 @@ function OpenReview({
    */
   useEffect(() => {
     const root = viewRoot.current;
-    if (quote === null || root === null) {
+    if (root === null) {
       return;
     }
-    const prose = quote.kind === 'text' ? quoteMark.current : null;
+    const clearQuoteBlocks = (): void => {
+      for (const row of root.querySelectorAll<HTMLElement>('.rv-quote-line, .rv-quote-line-start, .rv-quote-line-end')) {
+        row.classList.remove('rv-quote-line', 'rv-quote-line-start', 'rv-quote-line-end');
+      }
+    };
+    clearQuoteBlocks();
+    window.CSS.highlights?.delete('rv-quote');
+    if (quote === null) {
+      return;
+    }
+    if (quote.kind === 'code') {
+      for (const segment of quote.segments) {
+        for (let line = segment.start; line <= segment.end; line += 1) {
+          const selector = `[data-sel-side="${segment.side}"][data-sel-path="${CSS.escape(segment.path)}"][data-sel-line="${String(line)}"]`;
+          for (const row of root.querySelectorAll<HTMLElement>(selector)) {
+            row.classList.add('rv-quote-line');
+            if (line === segment.start) {
+              row.classList.add('rv-quote-line-start');
+            }
+            if (line === segment.end) {
+              row.classList.add('rv-quote-line-end');
+            }
+          }
+        }
+      }
+      return clearQuoteBlocks;
+    }
+    const prose = quoteMark.current;
     const view = (prose?.startContainer.ownerDocument?.defaultView ?? window) as Window & typeof globalThis;
     const registry = view.CSS.highlights;
-    if (registry === undefined) {
+    if (registry === undefined || prose === null || prose.collapsed) {
       return;
     }
     let frame = 0;
     const paint = (): void => {
-      const ranges = quote.kind === 'code' ? quoteRanges(root, quote) : prose !== null && !prose.collapsed ? [prose] : [];
-      registry.set('rv-quote', new view.Highlight(...ranges));
+      registry.set('rv-quote', new view.Highlight(prose));
     };
     paint();
     const observer = new MutationObserver(() => {
@@ -1568,6 +1594,7 @@ function OpenReview({
     return () => {
       observer.disconnect();
       cancelAnimationFrame(frame);
+      clearQuoteBlocks();
       registry.delete('rv-quote');
     };
   }, [quote]);
@@ -1943,34 +1970,85 @@ function OpenReview({
     return entry === undefined ? null : { text: entry.text };
   }, [stepExplanation, away, openCheck, discussionRequest.subject.kind]);
 
-  /** Explain this at the current step: an explanation in Step, building on the one shown. */
-  const explainInStep = useCallback(
-    (text: string, selected: SelectionQuote | null): boolean => {
-      if (current === null || away !== null || openCheck !== null || stepExplanation === null || text.trim() === '') {
+  const askAboutQuote = useCallback(
+    (selected: SelectionQuote | null = quote, draft: string | null = null): boolean => {
+      setQuoteOffer(null);
+      setDeepenError(null);
+      if (selected === null) {
         return false;
       }
-      const parent = stepExplanation.shown === WALK_TEXT ? null : stepExplanation.shown;
-      void askExplanation(current.walk, current.step, profile, 'explain', { parent, selection: text.trim().slice(0, 2000), quote: selected, trigger: 'person' });
-      setRightTab('step');
+      shareQuote(selected);
+      if (draft !== null) {
+        const discussion = window.dspatchReviewDiscussion;
+        if (discussion !== undefined) {
+          void discussion
+            .saveDraft(draft)
+            .then((answer) => {
+              if (!answer.saved) {
+                setDeepenError(`The question could not be prepared: ${answer.error ?? 'Unknown error.'}`);
+              }
+            })
+            .catch((error: unknown) => setDeepenError(`The question could not be prepared: ${error instanceof Error ? error.message : String(error)}`));
+        }
+      }
+      if (PANEL_MODE) {
+        setRightTab('discussion');
+        setTimeout(() => panelHost.querySelector<HTMLTextAreaElement>('[data-ev="discussion-composer"]')?.focus(), 0);
+      } else {
+        showPanel(true);
+      }
       return true;
     },
-    [current, away, openCheck, stepExplanation, askExplanation, profile],
+    [quote, shareQuote, panelHost, showPanel],
   );
 
-  /** Explain exactly this selection: the one just read, or the one kept. */
+  /** Explain exactly this selection, sent at once as in the discussion chat. */
+  const sendExplainQuote = useCallback(
+    async (selected: SelectionQuote): Promise<void> => {
+      setQuoteOffer(null);
+      setDeepenError(null);
+      const asked = selected.text.replace(/\s+/g, ' ').trim().slice(0, 300);
+      const discussion = window.dspatchReviewDiscussion;
+      if (discussion === undefined) {
+        setDeepenError('The discussion bridge is missing from this window (preload).');
+        return;
+      }
+      shareQuote(selected);
+      await flush();
+      const context = readingFor() ?? null;
+      const outcome = await discussion
+        .send({
+          question: `Explain this: "${asked}"`,
+          subject: discussionRequest.subject,
+          selection: discussionRequest.selection,
+          language: lang,
+          quote: selected,
+          ...(context === null ? {} : { reading: context }),
+        })
+        .catch((error: unknown) => ({ kind: 'failed' as const, error: error instanceof Error ? error.message : String(error) }));
+      if (outcome.kind !== 'sent') {
+        setDeepenError(`The question could not be sent: ${outcome.error}`);
+        return;
+      }
+      if (PANEL_MODE) {
+        setRightTab('discussion');
+      } else {
+        showPanel(false);
+      }
+    },
+    [shareQuote, flush, readingFor, discussionRequest.subject, discussionRequest.selection, lang, showPanel],
+  );
+
+  /** Explain exactly this selection. */
   const explainQuote = useCallback(
     (selected: SelectionQuote | null = quote): boolean => {
-      setQuoteOffer(null);
-      // DSP-184: at a step it is the step's explanation, in Step; elsewhere a question in the discussion.
-      if (selected !== null && explainInStep(selected.text, selected)) {
-        return true;
+      if (selected === null) {
+        return false;
       }
-      if (selected !== null) {
-        void deepen({ action: 'explain', text: selected.text.slice(0, 2000) }, false, selected);
-      }
-      return false;
+      void sendExplainQuote(selected);
+      return true;
     },
-    [deepen, quote, explainInStep],
+    [quote, sendExplainQuote],
   );
 
   // Read what is selected now; offer the action beside it, or in place of the context menu.
@@ -2614,13 +2692,7 @@ function OpenReview({
             // Not a focus change: the selection stays as it is.
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
-              // The panel is shown where the explanation goes: Step for a step's explanation (it
-              // showed Discussion, where nothing of it is), the discussion otherwise.
-              if (explainQuote()) {
-                void window.dspatchReviewPanel?.show(null, false, 'step');
-              } else {
-                showPanel(false);
-              }
+              explainQuote();
             }}
           >
             Explain this
@@ -2634,13 +2706,7 @@ function OpenReview({
               title="Write your own question about exactly what is selected; nothing is sent until you send it"
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
-                setQuoteOffer(null);
-                if (PANEL_MODE) {
-                  setRightTab('discussion');
-                  setTimeout(() => panelHost.querySelector<HTMLTextAreaElement>('[data-ev="discussion-composer"]')?.focus(), 0);
-                } else {
-                  showPanel(true);
-                }
+                askAboutQuote();
               }}
             >
               {quoteOffer.menu ? 'Ask about this…' : 'Ask…'}
@@ -4090,7 +4156,7 @@ function StepPanel({
   readonly lang: Lang;
   readonly onPlace: (index: number) => void;
   readonly onOpenEvidence: (location: CodeLocation) => void;
-  /** What is selected to ask about in the window, if anything: Explain this explains it. */
+  /** What is selected to ask about in the window, if anything: Explain this asks about it. */
   readonly quoteText: string;
   /** DSP-199: the profile and instruction version the walk's own explanations were written in. */
   readonly walkPresentation?: { readonly profile: string; readonly version: number };

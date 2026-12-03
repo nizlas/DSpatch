@@ -1063,7 +1063,7 @@ function DiffReview({
    * belongs to the review, in its own window or docked in this window or the walk window.
    * This window has no chat of its own. What is selected here is what the next question is
    * about; Discussion and Ask… show the panel (Ask… with the cursor in the question), and
-   * Explain this asks there once.
+   * Explain this sends the question there.
    */
   const panelBridge = window.dspatchReviewPanel;
   const showPanel = (ask: boolean): void => {
@@ -1164,35 +1164,48 @@ function DiffReview({
   // Ask… shows the discussion and puts the cursor in it; a selection made while the
   // discussion is shown only becomes what the question is about, so the selection and
   // Explain this stay where they are.
-  const askAbout = (request: CodeSelectionRequest, explicit: boolean): void => {
+  const askAbout = (request: CodeSelectionRequest, explicit: boolean, draft: string | null = null): void => {
     shareQuote(request);
+    if (draft !== null) {
+      const discussion = window.dspatchReviewDiscussion;
+      if (discussion !== undefined) {
+        void discussion
+          .saveDraft(draft)
+          .then((answer) => {
+            if (!answer.saved) {
+              setProblem(`The question could not be prepared: ${answer.error ?? 'Unknown error.'}`);
+            }
+          })
+          .catch((error: unknown) => setProblem(`The question could not be prepared: ${requestFailure(error)}`));
+      }
+    }
     if (explicit) {
       showPanel(true);
     }
   };
-  /** Explain this: a question in the discussion, about exactly the selection. */
+  /** Explain this: send the question in discussion at once, about exactly the selection. */
   const explainInDiscussion = async (request: CodeSelectionRequest): Promise<void> => {
     const discussion = window.dspatchReviewDiscussion;
     const first = request.segments[0];
     if (discussion === undefined || first === undefined) {
       return;
     }
+    const asked = request.text.replace(/\s+/g, ' ').trim().slice(0, 300);
     const quoted: SelectionQuote = { kind: 'code', text: request.text, segments: request.segments.map((segment) => ({ ...segment })) };
+    shareQuote(request);
     const outcome = await discussion
       .send({
-        question: `Explain this: "${request.text.replace(/\s+/g, ' ').trim().slice(0, 300)}"`,
+        question: `Explain this: "${asked}"`,
         subject: { kind: 'away', location: { side: first.side, path: first.path, start: first.start, end: request.segments.at(-1)?.end ?? first.end } },
         selection: null,
         quote: quoted,
         language: 'en',
-        deepen: { action: 'explain', text: request.text.slice(0, 2000) },
       })
       .catch((error: unknown) => ({ kind: 'failed' as const, error: requestFailure(error) }));
     if (outcome.kind !== 'sent') {
       setProblem(`The question could not be sent: ${outcome.error}`);
       return;
     }
-    // Sent once; the panel shows it, opened where it is when it was not open.
     showPanel(false);
   };
   const stopJob = async (job: AgentJob): Promise<void> => {
@@ -2526,12 +2539,45 @@ function useMarked(
   useLayoutEffect(() => {
     const registry = CSS.highlights;
     const root = scroller.current;
+    const clearQuoteBlocks = (): void => {
+      if (root === null) {
+        return;
+      }
+      for (const cell of root.querySelectorAll<HTMLElement>('.rv-quote-line, .rv-quote-line-start, .rv-quote-line-end')) {
+        cell.classList.remove('rv-quote-line', 'rv-quote-line-start', 'rv-quote-line-end');
+      }
+    };
     if (registry === undefined) {
       return;
+    }
+    if (name === 'rv-quote') {
+      clearQuoteBlocks();
+      registry.delete(name);
     }
     if (selection === null || selection.fileKey !== fileKey || root === null) {
       registry.delete(name);
       return;
+    }
+    if (name === 'rv-quote') {
+      for (const segment of selection.segments) {
+        for (let line = segment.start; line <= segment.end; line += 1) {
+          const cell = codeCellOf(root, segment.side, line);
+          if (cell === null) {
+            continue;
+          }
+          cell.classList.add('rv-quote-line');
+          if (line === segment.start) {
+            cell.classList.add('rv-quote-line-start');
+          }
+          if (line === segment.end) {
+            cell.classList.add('rv-quote-line-end');
+          }
+        }
+      }
+      return () => {
+        clearQuoteBlocks();
+        registry.delete(name);
+      };
     }
     const ranges: Range[] = [];
     for (const segment of selection.segments) {

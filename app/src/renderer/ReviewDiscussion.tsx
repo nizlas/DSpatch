@@ -278,12 +278,25 @@ export function ReviewDiscussion({
   const [recapShown, setRecapShown] = useState(false);
   const sending = useRef(false);
   const loaded = useRef(false);
+  const composer = useRef<HTMLTextAreaElement | null>(null);
   /** The draft as it came from the record or another window: not saved back. */
   const fromElsewhere = useRef<string | null>(null);
+  const focusAsked = useRef(false);
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
   const sharedQuote = useRef(onSharedQuote);
   sharedQuote.current = onSharedQuote;
   const showMe = useRef(onShow);
   showMe.current = onShow;
+  const focusComposer = useCallback(() => {
+    window.setTimeout(() => {
+      const box = composer.current;
+      if (box === null || box.disabled) {
+        return;
+      }
+      box.focus();
+    }, 0);
+  }, []);
 
   // Read the stored thread and draft. No adapter is involved in this.
   useEffect(() => {
@@ -307,7 +320,16 @@ export function ReviewDiscussion({
       } else if (event.kind === 'quote') {
         sharedQuote.current?.(event.quote);
       } else if (event.kind === 'show') {
-        showMe.current?.(event.quiet === true, event.tab ?? 'discussion');
+        const tab = event.tab ?? 'discussion';
+        const quiet = event.quiet === true;
+        if (!quiet && tab === 'discussion') {
+          if (shownRef.current) {
+            focusComposer();
+          } else {
+            focusAsked.current = true;
+          }
+        }
+        showMe.current?.(quiet, tab);
       } else if (event.kind === 'draft') {
         // Written in another window of the review: shown here, and not saved back from here.
         fromElsewhere.current = event.text;
@@ -354,6 +376,13 @@ export function ReviewDiscussion({
     }, 400);
     return () => window.clearTimeout(timer);
   }, [text, bridge]);
+  useEffect(() => {
+    if (!shown || !focusAsked.current) {
+      return;
+    }
+    focusAsked.current = false;
+    focusComposer();
+  }, [shown, focusComposer]);
 
   const line = useMemo(() => previewLine(bundle, request, lang, words), [bundle, request, lang, words]);
 
@@ -925,6 +954,8 @@ export function ReviewDiscussion({
           </div>
         )}
         <textarea
+          className="rv-discussion-composer grow-field"
+          ref={composer}
           className="rv-discussion-composer grow-field"
           data-ev="discussion-composer"
           rows={1}

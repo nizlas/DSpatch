@@ -23,6 +23,35 @@ See the [tutorial introduction](TUTORIAL.md#from-agent-loops-to-agent-execution-
 
 DSpatch uses TypeScript, React and Electron. Releases publish a Linux x64 Debian package; on Windows, DSpatch is run from the repository (see [Run from source](#run-from-source)). Read the chosen release's notes for platform verification and known limitations; a built artifact is not necessarily a tested platform.
 
+## Upcoming review features (roadmap)
+
+The review roadmap currently prioritises tighter integration with Gerrit/GitHub and faster reviewer workflow in the diff view.
+
+- [DSP-151 — Open external reviews from Gerrit and GitHub](backlog/tasks/dsp-151%20-%20Open-external-reviews-from-Gerrit-and-GitHub.md)
+- [DSP-198 — Review individual patch sets and PR versions explicitly](backlog/tasks/dsp-198%20-%20Review-individual-patch-sets-and-PR-versions-explicitly.md)
+- [DSP-199 — Publish human review comments and decisions to Gerrit and GitHub](backlog/tasks/dsp-199%20-%20Publish-human-review-comments-and-votes-to-Gerrit-and-GitHub.md)
+- [DSP-197 — Search with Ctrl+F in the review diff view](backlog/tasks/dsp-197%20-%20Search-with-Ctrl+F-in-the-review-diff-view.md)
+- [DSP-200 — Add follow-code mode in diff view with focus and overview](backlog/tasks/dsp-200%20-%20Add-follow-code-mode-in-diff-view-with-focus-and-overview.md)
+- [DSP-201 — Open and comment files without diff in review](backlog/tasks/dsp-201%20-%20Open-and-comment-files-without-diff-in-review.md)
+- [DSP-202 — Add fix review comments mode for author workflow](backlog/tasks/dsp-202%20-%20Add-fix-review-comments-mode-for-author-workflow.md)
+
+## Hybrid delivery model (standalone first)
+
+DSpatch should remain fully usable as a standalone desktop tool, while allowing optional editor integrations where they improve adoption.
+
+- [DSP-203 — Plan hybrid standalone + optional VS Code review plugin](backlog/tasks/dsp-203%20-%20Plan-hybrid-standalone-and-optional-vscode-review-plugin.md)
+- Standalone remains the source of truth for review state, walks, discussions and run records.
+- Any plugin mode should be additive: open/sync reviews, ask/explain from selection, and publish comments without requiring users to leave their editor.
+- Cursor and Claude workflows must continue to work without VS Code-specific dependencies.
+
+## Unreleased changes on `main`
+
+The following review UX updates are implemented in the current branch state and are not yet in a published release:
+
+- **Ask from selected code now focuses the discussion composer automatically** when discussion is opened.
+- **Explain this now sends immediately** (as a normal discussion question) instead of only prefilling draft text.
+- **Code quote highlighting is rendered as contiguous line blocks** for nearby selected lines, reducing visual noise from many small inline highlights.
+
 ## Install from a release
 
 No source checkout or separate Node/npm installation is needed for a release installation. You need an account supported by your chosen provider for agent features, and Git on the machine holding the repositories. Ordinary diff browsing does not need an agent account.

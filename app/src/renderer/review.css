@@ -3429,6 +3429,24 @@
 }
 
 /* The selection a question carries, kept marked while the focus is elsewhere. */
+.rv-row.rv-quote-line,
+.rv-pair-code.rv-quote-line {
+  background-image: linear-gradient(color-mix(in srgb, #6aa9ff 24%, transparent), color-mix(in srgb, #6aa9ff 24%, transparent));
+}
+
+.rv-row.rv-quote-line-start,
+.rv-pair-code.rv-quote-line-start {
+  border-top-left-radius: 2px;
+  border-top-right-radius: 2px;
+}
+
+.rv-row.rv-quote-line-end,
+.rv-pair-code.rv-quote-line-end {
+  border-bottom-left-radius: 2px;
+  border-bottom-right-radius: 2px;
+}
+
+/* Prose selections stay as range highlights; code selections are row blocks above. */
 ::highlight(rv-quote) {
   background-color: color-mix(in srgb, #6aa9ff 30%, transparent);
 }
