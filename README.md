@@ -34,6 +34,7 @@ The review roadmap currently prioritises tighter integration with Gerrit/GitHub 
 - [DSP-200 — Add follow-code mode in diff view with focus and overview](backlog/tasks/dsp-200%20-%20Add-follow-code-mode-in-diff-view-with-focus-and-overview.md)
 - [DSP-201 — Open and comment files without diff in review](backlog/tasks/dsp-201%20-%20Open-and-comment-files-without-diff-in-review.md)
 - [DSP-202 — Add fix review comments mode for author workflow](backlog/tasks/dsp-202%20-%20Add-fix-review-comments-mode-for-author-workflow.md)
+- [DSP-232 — Add nested Peek windows for symbol inspection in review walks](backlog/tasks/dsp-232%20-%20Add-nested-peek-windows-for-symbol-inspection-in-review-walks.md)
 
 ## Hybrid delivery model (standalone first)
 
