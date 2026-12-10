@@ -667,8 +667,6 @@ export function ReviewDiscussion({
   const threadEnd = useRef<HTMLDivElement | null>(null);
   const scroller = useRef<HTMLElement | null>(null);
   const following = useRef(true);
-  const shownRef = useRef(shown);
-  shownRef.current = shown;
   // Where the reader was, and whether at the latest, as last drawn while shown: kept while
   // another tab uses the scroller (DSP-176).
   const readerTop = useRef<number | null>(null);
@@ -956,7 +954,6 @@ export function ReviewDiscussion({
         <textarea
           className="rv-discussion-composer grow-field"
           ref={composer}
-          className="rv-discussion-composer grow-field"
           data-ev="discussion-composer"
           rows={1}
           value={text}

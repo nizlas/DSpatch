@@ -4,11 +4,13 @@ import {
   DETAILS_PART_RULE,
   SHORT_PART_RULE,
   isProfile,
+  isPublicProfile,
   presentationFrom,
   presentationPromptSection,
   type PresentationProfile,
   type PresentationRequest,
   type PresentationSection,
+  type PublicProfile,
 } from './presentation-profiles';
 
 export { DETAILS_MARKER };
@@ -930,6 +932,35 @@ export interface DeepenRequest {
   readonly basis?: string;
 }
 
+/**
+ * DSP-232: a Peek explanation written in the profile the person reads in, as a step's own
+ * explanation is: `present` the first, `regenerate` a new one, `more`/`explain` deepen the last
+ * one shown (in `shown`).
+ */
+export interface PeekPresentation {
+  readonly profile: PublicProfile;
+  readonly mode: 'present' | 'regenerate' | 'more' | 'explain';
+  readonly shown?: readonly { readonly label: string; readonly text: string }[];
+}
+
+/** A Peek presentation from a window, or `null` when there is none or it is malformed. */
+export function peekPresentationFrom(raw: unknown): PeekPresentation | null {
+  if (!isRecord(raw) || !isPublicProfile(raw['profile'])) {
+    return null;
+  }
+  const mode = raw['mode'];
+  if (mode !== 'present' && mode !== 'regenerate' && mode !== 'more' && mode !== 'explain') {
+    return null;
+  }
+  const shown = Array.isArray(raw['shown'])
+    ? raw['shown']
+        .filter((entry): entry is { label: string; text: string } => isRecord(entry) && typeof entry['label'] === 'string' && typeof entry['text'] === 'string' && entry['text'].trim() !== '')
+        .slice(-2)
+        .map((entry) => ({ label: entry.label.slice(0, 200), text: entry.text.slice(0, 12_000) }))
+    : [];
+  return { profile: raw['profile'], mode, ...(shown.length === 0 ? {} : { shown }) };
+}
+
 /** A deepening request from a window, or `null` when there is none or it is malformed. */
 export function deepenFrom(raw: unknown): DeepenRequest | null {
   if (!isRecord(raw)) {
@@ -1481,6 +1512,8 @@ export interface DiscussionSendInput {
    * current step: sent as hidden context, never shown as a discussion entry.
    */
   readonly reading?: { readonly text: string } | null;
+  /** DSP-232: a Peek explanation, written in the profile the person reads in. */
+  readonly peek?: PeekPresentation;
 }
 
 export type DiscussionSendOutcome =

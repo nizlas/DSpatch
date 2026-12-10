@@ -5673,9 +5673,19 @@ function main(): void {
       layout: windowLayout,
       load: (window, view) => {
         // `window=review` makes the renderer mount review alone (`renderer/main.tsx`);
-        // `view=diff` (DSP-150) mounts the diff review of a chosen revision pair, and
-        // `view=panel` the review's panel, Step and Discussion (30 October 2026).
-        const search = view === 'diff' ? 'window=review&view=diff' : view === 'panel' ? 'window=review&view=panel' : 'window=review';
+        // `view=diff` (DSP-150) mounts the diff review of a chosen revision pair,
+        // `view=follow` the preparation follower (DSP-190), `view=panel` the review's panel
+        // and `view=peek` one symbol peek popup (DSP-232).
+        const search =
+          view === 'diff'
+            ? 'window=review&view=diff'
+            : view === 'follow'
+              ? 'window=review&view=follow'
+            : view === 'panel'
+              ? 'window=review&view=panel'
+              : view === 'peek'
+                ? 'window=review&view=peek'
+                : 'window=review';
         if (rendererUrl === undefined) {
           void window.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), {
             hash: 'review',

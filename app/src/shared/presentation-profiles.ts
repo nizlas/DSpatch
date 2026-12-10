@@ -441,6 +441,8 @@ export interface PresentationSection {
   readonly shown: readonly { readonly label: string; readonly text: string }[];
   /** DSP-184: the walk the step belongs to; the writing rules are said with or without it. */
   readonly walk?: WalkOutline | null;
+  /** DSP-232: what is explained, when it is not a walk step (Peek: a definition). */
+  readonly subject?: string;
 }
 
 /** The limit on each earlier explanation quoted into a prompt. */
@@ -478,7 +480,7 @@ export function presentationPromptSection(section: PresentationSection): string 
     }
     lines.push(
       `## How to present (${profile.promptName})`,
-      `Explain this step for a reader who chose ${profile.promptName}. The first part is what this reader reads at once; the deepening goes after the marker line the answer format below names.`,
+      `Explain ${section.subject ?? 'this step'} for a reader who chose ${profile.promptName}. The first part is what this reader reads at once; the deepening goes after the marker line the answer format below names.`,
       `Instruction version: ${String(PRESENTATION_INSTRUCTION_VERSION)}`,
       '',
       ...baseTextRules(profile, true),

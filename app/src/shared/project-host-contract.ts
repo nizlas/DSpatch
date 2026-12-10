@@ -44,6 +44,9 @@ import type {
   PairWalk,
   ReviewRepository,
   RevisionPairIdentity,
+  WorkspaceSymbolHit,
+  LibrarySymbolHit,
+  PairSymbolHit,
 } from './review-pair';
 import type { WalkLoopRecordView } from './walk-loop';
 import type { WalkLoopRunSnapshot } from './walk-loop-view';
@@ -207,6 +210,21 @@ export type ProjectHostMethods = ReviewMethods & {
     | { readonly kind: 'unavailable'; readonly note: string };
   // --- Review of a chosen revision pair (DSP-150) -----------------------------------------
   readonly 'reviewPair.repositories': () => readonly ReviewRepository[];
+  readonly 'reviewPair.workspaceSearch': (
+    query: unknown,
+  ) => PairAnswer<{ readonly hits: readonly WorkspaceSymbolHit[]; readonly truncated: boolean }>;
+  readonly 'reviewPair.searchPair': (
+    key: unknown,
+    side: unknown,
+    symbol: unknown,
+  ) => PairAnswer<{ readonly hits: readonly PairSymbolHit[]; readonly truncated: boolean }>;
+  readonly 'reviewPair.searchWorkspaceSymbol': (
+    key: unknown,
+    symbol: unknown,
+  ) => PairAnswer<{ readonly hits: readonly WorkspaceSymbolHit[]; readonly truncated: boolean }>;
+  readonly 'reviewPair.readWorkspaceFile': (repository: unknown, filePath: unknown) => PairAnswer<{ readonly text: string | null; readonly binary: boolean }>;
+  readonly 'reviewPair.librarySearch': (symbol: unknown, fromPath: unknown) => PairAnswer<{ readonly hits: readonly LibrarySymbolHit[] }>;
+  readonly 'reviewPair.readLibraryFile': (filePath: unknown) => PairAnswer<{ readonly text: string | null; readonly binary: boolean }>;
   readonly 'reviewPair.log': (
     repository: unknown,
     skip: unknown,
@@ -387,6 +405,12 @@ export const PROJECT_HOST_METHOD_NAMES = Object.keys({
   'loop.cancelChatRun': true,
   'review.openContext': true,
   'reviewPair.repositories': true,
+  'reviewPair.workspaceSearch': true,
+  'reviewPair.searchPair': true,
+  'reviewPair.searchWorkspaceSymbol': true,
+  'reviewPair.readWorkspaceFile': true,
+  'reviewPair.librarySearch': true,
+  'reviewPair.readLibraryFile': true,
   'reviewPair.log': true,
   'reviewPair.direction': true,
   'reviewPair.open': true,

@@ -55,6 +55,8 @@ import {
   type PairRecord,
   type ReviewRepository,
   type RevisionPairIdentity,
+  type PairSymbolHit,
+  type WorkspaceSymbolHit,
 } from '../shared/review-pair';
 import { ORIENTATION_DIFF_CHARS, type AnalysisMaterial, type WalkStepOutline } from '../shared/review-agent';
 import { CHECKS_FILE_FORMAT, checksFileOf, isDecisionOrigin, type DecisionOrigin } from '../shared/review-model';
@@ -63,6 +65,8 @@ import { reviewRecordKey } from '../main/review-service';
 import { checkThreadId, reviewThreadsOf, reviewerOf, threadActionProblem } from '../shared/review-threads';
 
 const MAX_BUFFER = 64 * 1024 * 1024;
+const WORKSPACE_SCAN_TTL_MS = 15_000;
+const WORKSPACE_FILE_MAX_BYTES = 8 * 1024 * 1024;
 
 /** Folders not worth looking into for a repository. */
 const SKIPPED = new Set(['node_modules', '.git', 'dist', 'build', 'out', '.next', 'target', 'vendor']);
@@ -345,6 +349,8 @@ export class ReviewPairs {
 
   /** Repositories this host has offered or opened: the only ones a window may name. */
   private readonly known = new Map<string, string>();
+  /** Repositories discovered from the current workspace folders only. */
+  private readonly workspaceKnown = new Map<string, string>();
 
   /** Open reviews by id, so a later window of the same review gets the same files. */
   private readonly open = new Map<string, OpenPair>();
@@ -426,7 +432,9 @@ export class ReviewPairs {
         : entry,
     );
     named.sort((a, b) => a.name.localeCompare(b.name));
+    this.workspaceKnown.clear();
     for (const entry of named) {
+      this.workspaceKnown.set(folderIdentity(entry.path), entry.path);
       this.known.set(folderIdentity(entry.path), entry.path);
     }
     return named;
@@ -463,6 +471,65 @@ export class ReviewPairs {
         ? { commits: [], more: false }
         : { error: `The log of ${path.basename(folder)} could not be read: ${message}` };
     }
+  }
+
+  /** Search for a symbol across repositories discovered from the active workspace folders. */
+  async workspaceSearch(query: unknown): Promise<PairAnswer<{ readonly hits: readonly WorkspaceSymbolHit[]; readonly truncated: boolean }>> {
+    if (typeof query !== 'string' || query.trim() === '') {
+      return { hits: [], truncated: false };
+    }
+    const text = query.trim();
+    const hits: WorkspaceSymbolHit[] = [];
+    const limit = 500;
+    for (const repository of new Set(this.workspaceKnown.values())) {
+      const out = await new Promise<{ stdout: string; error?: string }>((resolve) => {
+        execFile(
+          'git',
+          ['-c', 'core.quotePath=false', '-C', repository, 'grep', '-n', '-I', '--fixed-strings', '--null', '-e', text, 'HEAD', '--'],
+          { maxBuffer: MAX_BUFFER, windowsHide: true, encoding: 'utf8' },
+          (error, stdout, stderr) => {
+            if (error !== null && !(error.code === 1 && stderr.trim() === '')) {
+              resolve({ stdout: '', error: stderr.trim() || error.message });
+              return;
+            }
+            resolve({ stdout });
+          },
+        );
+      });
+      if (out.error !== undefined) {
+        return { error: `The workspace search failed in ${path.basename(repository)}: ${out.error}` };
+      }
+      if (out.stdout.trim() === '') {
+        continue;
+      }
+      const lines = out.stdout.split('\n').filter((entry) => entry !== '');
+      for (const line of lines) {
+        const nul = line.indexOf('\0');
+        if (nul <= 0) {
+          continue;
+        }
+        const rest = line.slice(nul + 1);
+        const second = rest.indexOf('\0');
+        if (second <= 0) {
+          continue;
+        }
+        const row = Number(rest.slice(0, second));
+        if (!Number.isFinite(row) || row <= 0) {
+          continue;
+        }
+        const colon = line.indexOf(':');
+        hits.push({
+          repository,
+          path: colon >= 0 && colon < nul ? line.slice(colon + 1, nul) : line.slice(5, nul),
+          line: row,
+          text: rest.slice(second + 1),
+        });
+        if (hits.length >= limit) {
+          return { hits, truncated: true };
+        }
+      }
+    }
+    return { hits, truncated: false };
   }
 
   /**
@@ -643,6 +710,164 @@ export class ReviewPairs {
       return { text: buffer.toString('utf8'), binary: false };
     } catch (error) {
       return { error: `The file could not be read at ${side === 'base' ? 'From' : 'To'}: ${error instanceof Error ? error.message : String(error)}` };
+    }
+  }
+
+  /**
+   * Every line of the reviewed revision (`side` of the pair) that has `symbol` as a whole
+   * word, from Git. The reviewed repository at the reviewed commit only: never the working
+   * copy nor another repository.
+   */
+  async searchPair(key: unknown, side: unknown, symbol: unknown): Promise<PairAnswer<{ readonly hits: readonly PairSymbolHit[]; readonly truncated: boolean }>> {
+    const opened = this.openOf(key);
+    if (opened === null) {
+      return { error: 'That review is not open.' };
+    }
+    if (side !== 'base' && side !== 'target') {
+      return { error: 'The side must be base or target.' };
+    }
+    if (typeof symbol !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(symbol)) {
+      return { hits: [], truncated: false };
+    }
+    const commit = side === 'base' ? opened.pair.base : opened.pair.target;
+    const out = await new Promise<{ stdout: string; error?: string }>((resolve) => {
+      execFile(
+        'git',
+        ['-c', 'core.quotePath=false', '-C', opened.pair.repository, 'grep', '-n', '-I', '-w', '--fixed-strings', '--null', '-e', symbol, commit, '--'],
+        { maxBuffer: MAX_BUFFER, windowsHide: true, encoding: 'utf8' },
+        (error, stdout, stderr) => {
+          if (error !== null && !(error.code === 1 && stderr.trim() === '')) {
+            resolve({ stdout: '', error: stderr.trim() || error.message });
+            return;
+          }
+          resolve({ stdout });
+        },
+      );
+    });
+    if (out.error !== undefined) {
+      return { error: `The search of the reviewed revision failed: ${out.error}` };
+    }
+    const hits: PairSymbolHit[] = [];
+    const limit = 2000;
+    const prefix = `${commit}:`;
+    for (const entry of out.stdout.split('\n')) {
+      // `<commit>:<path>\0<line>\0<text>`
+      const parts = entry.split('\0');
+      if (parts.length < 3) {
+        continue;
+      }
+      const head = parts[0] ?? '';
+      const row = Number(parts[1]);
+      if (!head.startsWith(prefix) || !Number.isFinite(row) || row <= 0) {
+        continue;
+      }
+      hits.push({ path: head.slice(prefix.length), line: row, text: parts.slice(2).join('\0') });
+      if (hits.length >= limit) {
+        return { hits, truncated: true };
+      }
+    }
+    return { hits, truncated: false };
+  }
+
+  /** The open workspace's repositories, found again at most every few seconds. */
+  private workspaceScan: { readonly folders: string; readonly at: number; readonly repositories: readonly string[] } | null = null;
+
+  private async workspaceRepositories(folders: readonly string[]): Promise<readonly string[]> {
+    const id = folders.map((folder) => folderIdentity(folder)).join('\0');
+    const now = Date.now();
+    if (this.workspaceScan !== null && this.workspaceScan.folders === id && now - this.workspaceScan.at < WORKSPACE_SCAN_TTL_MS) {
+      return this.workspaceScan.repositories;
+    }
+    const repositories = (await this.repositories(folders)).map((entry) => entry.path);
+    this.workspaceScan = { folders: id, at: now, repositories };
+    return repositories;
+  }
+
+  /**
+   * Every line with `symbol` as a whole word in the working copy (tracked files) of each
+   * repository of the open workspace other than the reviewed one, which `searchPair` reads at
+   * its commit. Never a repository outside the workspace's folders.
+   */
+  async searchWorkspaceSymbol(
+    key: unknown,
+    symbol: unknown,
+    folders: readonly string[],
+  ): Promise<PairAnswer<{ readonly hits: readonly WorkspaceSymbolHit[]; readonly truncated: boolean }>> {
+    const opened = this.openOf(key);
+    if (opened === null) {
+      return { error: 'That review is not open.' };
+    }
+    if (typeof symbol !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(symbol)) {
+      return { hits: [], truncated: false };
+    }
+    const reviewed = folderIdentity(opened.pair.repository);
+    const others = (await this.workspaceRepositories(folders)).filter((repository) => folderIdentity(repository) !== reviewed);
+    const outputs = await Promise.all(
+      others.map(
+        (repository) =>
+          new Promise<{ readonly repository: string; readonly stdout: string }>((resolve) => {
+            execFile(
+              'git',
+              ['-c', 'core.quotePath=false', '-C', repository, 'grep', '-n', '-I', '-w', '--fixed-strings', '--null', '-e', symbol, '--'],
+              { maxBuffer: MAX_BUFFER, windowsHide: true, encoding: 'utf8' },
+              // A repository Git cannot search adds no hits; the others still count.
+              (error, stdout) => resolve({ repository, stdout: error === null || error.code === 1 ? stdout : '' }),
+            );
+          }),
+      ),
+    );
+    const hits: WorkspaceSymbolHit[] = [];
+    const limit = 2000;
+    for (const { repository, stdout } of outputs) {
+      for (const entry of stdout.split('\n')) {
+        // `<path>\0<line>\0<text>`
+        const parts = entry.split('\0');
+        const row = Number(parts[1]);
+        if (parts.length < 3 || parts[0] === '' || !Number.isFinite(row) || row <= 0) {
+          continue;
+        }
+        hits.push({ repository, path: parts[0] as string, line: row, text: parts.slice(2).join('\0') });
+        if (hits.length >= limit) {
+          return { hits, truncated: true };
+        }
+      }
+    }
+    return { hits, truncated: false };
+  }
+
+  /** A file of the working copy of a workspace repository; never outside that repository. */
+  readWorkspaceFile(repository: unknown, filePath: unknown): PairAnswer<{ readonly text: string | null; readonly binary: boolean }> {
+    if (typeof repository !== 'string' || typeof filePath !== 'string' || filePath === '' || path.isAbsolute(filePath)) {
+      return { error: 'A workspace file is named by its repository and a relative path.' };
+    }
+    const root = this.workspaceKnown.get(folderIdentity(repository));
+    if (root === undefined) {
+      return { error: 'That folder is not a repository of the open workspace.' };
+    }
+    let real: string;
+    let realRoot: string;
+    try {
+      realRoot = fs.realpathSync(root);
+      real = fs.realpathSync(path.resolve(root, filePath));
+    } catch {
+      return { text: null, binary: false };
+    }
+    const relative = path.relative(realRoot, real);
+    if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) {
+      return { error: 'That file is not inside the workspace repository.' };
+    }
+    try {
+      const stat = fs.statSync(real);
+      if (!stat.isFile()) {
+        return { text: null, binary: false };
+      }
+      if (stat.size > WORKSPACE_FILE_MAX_BYTES) {
+        return { error: 'The workspace file is too large to show.' };
+      }
+      const buffer = fs.readFileSync(real);
+      return buffer.subarray(0, 8000).includes(0) ? { text: null, binary: true } : { text: buffer.toString('utf8'), binary: false };
+    } catch (error) {
+      return { error: `The workspace file could not be read: ${error instanceof Error ? error.message : String(error)}` };
     }
   }
 

@@ -75,5 +75,20 @@ describe('WindowLayoutStore', () => {
       assert.equal(again.panelDockedWidthFor('pair:one', 'diff'), null);
     });
   });
+
+  it('keeps only a chosen panel place, and uses the last choice for a review without one', () => {
+    withDir((dir) => {
+      const file = path.join(dir, WINDOW_LAYOUT_FILE);
+      // A place from before choices were marked is where the panel happened to be, not a choice.
+      fs.writeFileSync(file, JSON.stringify({ version: 1, windows: {}, panels: { 'pair:old': { place: 'window' } } }));
+      const store = new WindowLayoutStore(file, quiet);
+      assert.equal(store.panelPlaceFor('pair:old'), null);
+      store.rememberPanelPlace('pair:one', 'window');
+      const again = new WindowLayoutStore(file, quiet);
+      assert.equal(again.panelPlaceFor('pair:one'), 'window');
+      assert.equal(again.panelPlaceFor('pair:other'), 'window');
+      assert.equal(again.panelPlaceFor('pair:old'), 'window');
+    });
+  });
 });
 

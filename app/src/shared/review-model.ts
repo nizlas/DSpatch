@@ -2361,8 +2361,10 @@ export function computeCoverage(
  */
 export const REVIEW_CHANNELS = {
   initial: 'dspatch:review-initial',
+  peekStart: 'dspatch:review-peek-start',
   choose: 'dspatch:review-choose',
   reread: 'dspatch:review-reread',
+  resize: 'dspatch:review-resize',
   readFile: 'dspatch:review-read-file',
   listFiles: 'dspatch:review-list-files',
   search: 'dspatch:review-search',
@@ -2638,11 +2640,62 @@ export interface ReviewSearchHit {
   readonly text: string;
 }
 
+/** What a dedicated Peek popup starts from. */
+export interface ReviewPeekStart {
+  readonly side: RevisionSide;
+  readonly path: string;
+  readonly line: number;
+  readonly symbol: string;
+  readonly definitionResolved?: boolean;
+  readonly docsQuery?: string;
+  readonly inWalk?: boolean;
+  readonly walkContext?: string;
+  readonly walkId?: string;
+  readonly stepId?: string;
+  /** `path` is an absolute path to installed library/system source. */
+  readonly library?: boolean;
+  /** `path` is relative to this other workspace repository's working copy. */
+  readonly workspaceRepository?: string;
+  /** Every code range the review's walks reference (see `PeekOpenRequest.walkRefs`). */
+  readonly walkRefs?: readonly {
+    readonly side: RevisionSide;
+    readonly path: string;
+    readonly start: number;
+    readonly end: number;
+    readonly stepId?: string;
+    readonly stepTitle?: string;
+    readonly walkId?: string;
+    readonly evidence?: boolean;
+    readonly placeIndex?: number;
+  }[];
+  readonly walkDefinitionPath?: string;
+  /** See `PeekOpenRequest.walkSteps`. */
+  readonly walkSteps?: readonly {
+    readonly walkId: string;
+    readonly walkTitle: string;
+    readonly stepId: string;
+    readonly index: number;
+    readonly count: number;
+    readonly title: string;
+    readonly summary: string;
+    readonly body: string;
+    readonly why: string;
+    readonly details: string;
+  }[];
+  /** See `PeekOpenRequest.from`. */
+  readonly from?: { readonly side: RevisionSide; readonly path: string; readonly line: number; readonly repository?: string };
+  /** See `PeekOpenRequest.presentation`. */
+  readonly presentation?: { readonly profile: 'essens' | 'standard' | 'pedagog'; readonly walkProfile?: string; readonly walkVersion?: number };
+}
+
 export interface ReviewBridge {
   initial(): Promise<ReviewOpenOutcome>;
+  peekStart(): Promise<ReviewPeekStart | null>;
   choose(): Promise<ReviewOpenOutcome>;
   /** The open review read again, as it is now on disk (30 October 2026: points worth checking added beside it). */
   reread(): Promise<ReviewOpenOutcome>;
+  /** Resize this review window's outer frame. */
+  resize(width: number, height: number): Promise<{ readonly resized: boolean }>;
   readFile(side: RevisionSide, path: string): Promise<ReviewFileOutcome>;
   listFiles(side: RevisionSide): Promise<readonly string[]>;
   search(side: RevisionSide, query: string): Promise<{ readonly hits: readonly ReviewSearchHit[]; readonly truncated: boolean; readonly error?: string }>;

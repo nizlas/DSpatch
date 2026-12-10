@@ -8,6 +8,7 @@ import { HostBrowser, HostLinkLine, SshQuestions } from './HostLink';
 import { LoopEditor } from './LoopEditor';
 import { StepOutputWindow } from './StepOutputWindow';
 import { PairReview } from './PairReview';
+import { ReviewPeek } from './ReviewPeek';
 import { ReviewView } from './ReviewView';
 import { WalkLoopFollow } from './WalkLoopFollow';
 import './styles.css';
@@ -58,6 +59,7 @@ const isDiffReview = isReviewWindow && new URLSearchParams(window.location.searc
 
 /** The window that follows one walk preparation of a review (DSP-190). */
 const isFollowView = isReviewWindow && new URLSearchParams(window.location.search).get('view') === 'follow';
+const isPeekView = isReviewWindow && new URLSearchParams(window.location.search).get('view') === 'peek';
 
 /** The hash the window was opened on, which decides whether it has a chat to keep. */
 const initialView = chosenView();
@@ -120,5 +122,5 @@ if (new URLSearchParams(window.location.search).get('view') === 'panel') {
 }
 
 createRoot(host).render(
-  <StrictMode>{isHelpWindow ? <HelpWindow /> : isBrowseWindow ? <HostBrowser /> : isBranchWindow ? <StepOutputWindow /> : <><HostLinkLine /><SshQuestions />{isFollowView ? <WalkLoopFollow /> : isDiffReview ? <PairReview /> : isReviewWindow ? <ReviewView /> : <Surfaces />}</>}</StrictMode>,
+  <StrictMode>{isHelpWindow ? <HelpWindow /> : isBrowseWindow ? <HostBrowser /> : isBranchWindow ? <StepOutputWindow /> : <><HostLinkLine /><SshQuestions />{isFollowView ? <WalkLoopFollow /> : isPeekView ? <ReviewPeek /> : isDiffReview ? <PairReview /> : isReviewWindow ? <ReviewView /> : <Surfaces />}</>}</StrictMode>,
 );

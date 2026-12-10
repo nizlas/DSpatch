@@ -16,12 +16,13 @@ import {
 } from '../shared/review-host-contract';
 import {
   reviewIdentityLabel,
+  type ReviewPeekStart,
   type ReviewOpenOutcome,
   type ReviewWindowInput,
   type ReviewWindowOutcome,
 } from '../shared/review-model';
-import type { DiffLocation, PairWindowStart, PanelAction, PanelFollow, PanelPlace, PanelState, RevisionPairIdentity } from '../shared/review-pair';
-import { REVIEW_PAIR_NAVIGATE, REVIEW_PANEL_CHANNELS } from '../shared/review-pair';
+import type { DiffLocation, PairWindowStart, PeekOpenRequest, PanelAction, PanelFollow, PanelPlace, PanelState, RevisionPairIdentity } from '../shared/review-pair';
+import { REVIEW_PAIR_NAVIGATE, REVIEW_PAIR_WALK_STEP, REVIEW_PANEL_CHANNELS, type WalkStepRequest } from '../shared/review-pair';
 import { REVIEW_DISCUSSION_CHANNELS, type ReviewDiscussionEvent } from '../shared/review-discussion';
 
 /*
@@ -115,7 +116,7 @@ export interface WindowZoomApi {
 }
 
 /** One review window and what it is showing. */
-export type ReviewWindowView = 'walk' | 'diff' | 'panel' | 'follow';
+export type ReviewWindowView = 'walk' | 'diff' | 'panel' | 'follow' | 'peek';
 
 export interface ReviewWindowEntry {
   readonly window: BrowserWindow;
@@ -150,6 +151,8 @@ export interface ReviewWindowEntry {
   readonly view: ReviewWindowView;
   /** DSP-190: for a follow window, the preparation it follows. */
   readonly followJobId?: string;
+  /** DSP-232: for a peek window, the symbol/location it starts from. */
+  readonly peekStart: ReviewPeekStart | null;
   /** The revision pair this window is over, once known: chosen in a diff window, or a walk's own pair. */
   pairKey: string | null;
   /** A diff window's repository and commits, once it has chosen them: what its discussion is about. */
@@ -215,6 +218,9 @@ function panelLayoutKeyFrom(entry: ReviewWindowEntry): string {
 function titleFor(entry: Pick<ReviewWindowEntry, 'identity' | 'startFolder'> & { readonly view?: ReviewWindowView; readonly pairLabel?: string | null }): string {
   if (entry.view === 'follow') {
     return entry.pairLabel === null || entry.pairLabel === undefined ? 'DSpatch — follow preparation' : `DSpatch — follow preparation · ${entry.pairLabel}`;
+  }
+  if (entry.view === 'peek') {
+    return entry.pairLabel === null || entry.pairLabel === undefined ? 'DSpatch — peek' : `DSpatch — peek · ${entry.pairLabel}`;
   }
   if (entry.view === 'panel') {
     return entry.identity === null
@@ -533,6 +539,7 @@ export class ReviewWindows {
       this.focus(existing);
       return { ok: true, note: 'The window following this preparation has been brought to the front.' };
     }
+
     const pair: RevisionPairIdentity | null =
       from.pairIdentity ?? (from.identity === null ? null : { repository: from.identity.repository, base: from.identity.base, target: from.identity.target });
     if (pair === null) {
@@ -560,6 +567,72 @@ export class ReviewWindows {
     } catch (error) {
       return { ok: false, note: `The window could not be opened: ${error instanceof Error ? error.message : String(error)}` };
     }
+  }
+
+  /** DSP-232: open one dedicated peek popup for a symbol location; never steals an existing peek window. */
+  async openPeek(from: ReviewWindowEntry, key: string, request: PeekOpenRequest): Promise<{ readonly ok: boolean; readonly note: string }> {
+    const pair: RevisionPairIdentity | null =
+      from.pairIdentity ?? (from.identity === null ? null : { repository: from.identity.repository, base: from.identity.base, target: from.identity.target });
+    if (pair === null) {
+      return { ok: false, note: 'This window is not over a revision pair yet.' };
+    }
+    const label = from.pairLabel ?? (from.identity === null ? null : reviewIdentityLabel(from.identity.repository, from.identity.base, from.identity.target));
+    try {
+      this.create({
+        sessionId: await this.newSession(),
+        startFolder: null,
+        defaultProvider: from.defaultProvider,
+        defaultModel: from.defaultModel,
+        initial: { kind: 'none', note: '', repository: null },
+        identity: null,
+        chooserKey: null,
+        view: 'peek',
+        pairStart: { kind: 'pair', pair, at: null, review: key },
+        pairKey: key,
+        pairIdentity: pair,
+        pairLabel: label,
+        peekStart: {
+          side: request.side,
+          path: request.path,
+          line: request.line,
+          symbol: request.symbol,
+          ...(request.definitionResolved === undefined ? {} : { definitionResolved: request.definitionResolved }),
+          ...(request.docsQuery === undefined ? {} : { docsQuery: request.docsQuery }),
+          ...(request.inWalk === undefined ? {} : { inWalk: request.inWalk }),
+          ...(request.walkContext === undefined ? {} : { walkContext: request.walkContext }),
+          ...(request.walkId === undefined ? {} : { walkId: request.walkId }),
+          ...(request.stepId === undefined ? {} : { stepId: request.stepId }),
+          ...(request.library === true ? { library: true } : {}),
+          ...(request.workspaceRepository === undefined ? {} : { workspaceRepository: request.workspaceRepository }),
+          ...(request.walkRefs === undefined ? {} : { walkRefs: request.walkRefs }),
+          ...(request.walkDefinitionPath === undefined ? {} : { walkDefinitionPath: request.walkDefinitionPath }),
+          ...(request.walkSteps === undefined ? {} : { walkSteps: request.walkSteps }),
+          ...(request.from === undefined ? {} : { from: request.from }),
+          ...(request.presentation === undefined ? {} : { presentation: request.presentation }),
+        },
+      });
+      return { ok: true, note: 'Peek opened in a popup window.' };
+    } catch (error) {
+      return { ok: false, note: `The peek window could not be opened: ${error instanceof Error ? error.message : String(error)}` };
+    }
+  }
+
+  /** Peek: the walk window of this review that shows `definitionPath` goes to a step and comes to the front. */
+  showWalkStep(key: string, definitionPath: string, request: WalkStepRequest): { readonly ok: boolean; readonly note: string } {
+    const walk = this.list().find(
+      (entry) =>
+        entry.view === 'walk' &&
+        entry.pairKey === key &&
+        entry.identity !== null &&
+        samePathHere(path.resolve(entry.identity.definitionPath), path.resolve(definitionPath)),
+    );
+    if (walk === undefined) {
+      return { ok: false, note: 'The code walk this step belongs to is not open. Open it from the review first.' };
+    }
+    walk.contents.send(REVIEW_PAIR_WALK_STEP, request);
+    this.focus(walk);
+    this.options.log(`peek asked the walk window to show step ${request.stepId} of review ${key}`);
+    return { ok: true, note: '' };
   }
 
   /** The diff window showing a pair, if one is open. */
@@ -937,10 +1010,20 @@ export class ReviewWindows {
     readonly pairIdentity?: RevisionPairIdentity;
     readonly pairLabel?: string | null;
     readonly followJobId?: string;
+    readonly peekStart?: ReviewPeekStart | null;
   }): ReviewWindowEntry {
+    const defaultSize =
+      init.view === 'diff'
+        ? { width: 1460, height: 920 }
+        : init.view === 'peek'
+          ? { width: 1680, height: 940 }
+          : { width: 1400, height: 920 };
+    const minSize = init.view === 'peek' ? { width: 1280, height: 640 } : { width: 720, height: 560 };
     const layoutKey =
       init.view === 'follow'
         ? `review-follow:${init.pairIdentity === undefined ? 'unknown' : pairLayoutKey(init.pairIdentity)}`
+        : init.view === 'peek'
+          ? `review-peek-v2:${init.pairIdentity === undefined ? 'unknown' : pairLayoutKey(init.pairIdentity)}`
         : init.view === 'diff'
           ? init.pairStart?.kind === 'pair'
             ? pairLayoutKey(init.pairStart.pair)
@@ -948,17 +1031,33 @@ export class ReviewWindows {
           : init.identity !== null
             ? reviewLayoutKey(init.identity)
             : chooserLayoutKey('walk', init.chooserKey);
+    const formatBounds = (bounds: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }): string =>
+      `${bounds.width}x${bounds.height}@${bounds.x},${bounds.y}`;
+    const displays = screen.getAllDisplays().map((display) => display.workArea);
+    const primaryWorkArea = screen.getPrimaryDisplay().workArea;
+    const widestWorkArea = displays.reduce((widest, area) => (area.width > widest.width ? area : widest), primaryWorkArea);
+    const placementPrimary = init.view === 'peek' ? widestWorkArea : primaryWorkArea;
+    if (init.view === 'peek') {
+      this.options.log(
+        `review peek placement input key=${layoutKey} default=${defaultSize.width}x${defaultSize.height} min=${minSize.width}x${minSize.height} primary=${formatBounds(primaryWorkArea)} placementPrimary=${formatBounds(placementPrimary)} displays=[${displays.map((area) => formatBounds(area)).join(' | ')}]`,
+      );
+    }
     const placement = this.options.layout?.placementFor(
       layoutKey,
-      { width: init.view === 'diff' ? 1460 : 1400, height: 920 },
-      { width: 720, height: 560 },
-      screen.getAllDisplays().map((display) => display.workArea),
-      screen.getPrimaryDisplay().workArea,
+      defaultSize,
+      minSize,
+      displays,
+      placementPrimary,
     );
+    if (init.view === 'peek') {
+      this.options.log(
+        `review peek placement result key=${layoutKey} bounds=${placement === undefined ? '(none)' : formatBounds(placement.bounds)} maximized=${placement?.maximized === true ? 'yes' : 'no'}`,
+      );
+    }
     const window = new BrowserWindow({
-      ...(placement?.bounds ?? { width: 1400, height: 900 }),
-      minWidth: 720,
-      minHeight: 560,
+      ...(placement?.bounds ?? { width: defaultSize.width, height: defaultSize.height }),
+      minWidth: minSize.width,
+      minHeight: minSize.height,
       show: false,
       backgroundColor: '#101317',
       ...windowIcon(),
@@ -985,6 +1084,7 @@ export class ReviewWindows {
       flushedForClose: false,
       view: init.view ?? 'walk',
       ...(init.followJobId === undefined ? {} : { followJobId: init.followJobId }),
+      peekStart: init.peekStart ?? null,
       pairKey: init.pairKey ?? null,
       pairIdentity: init.pairIdentity ?? null,
       showDiscussionOnLoad: null,
@@ -993,8 +1093,13 @@ export class ReviewWindows {
       layoutKey,
     };
     this.entries.add(entry);
-    this.options.zoom?.adopt(window, entry.view === 'walk' ? 'review-walk' : 'review-diff');
+    this.options.zoom?.adopt(window, entry.view === 'walk' || entry.view === 'peek' ? 'review-walk' : 'review-diff');
     this.options.layout?.trackWindow(window, () => entry.layoutKey);
+    if (entry.view === 'peek') {
+      this.options.log(
+        `review peek browser-window created key=${entry.layoutKey} bounds=${formatBounds(window.getBounds())} min=${window.getMinimumSize().join('x')}`,
+      );
+    }
     if (placement?.maximized === true) {
       window.maximize();
     }
@@ -1007,6 +1112,9 @@ export class ReviewWindows {
       event.preventDefault();
     });
     window.once('ready-to-show', () => {
+      if (entry.view === 'peek') {
+        this.options.log(`review peek ready-to-show key=${entry.layoutKey} bounds=${formatBounds(window.getBounds())}`);
+      }
       window.show();
     });
     window.on('close', (event) => {
@@ -1040,6 +1148,17 @@ export class ReviewWindows {
       this.options.log(
         `review window did-fail-load url=${validatedURL} code=${String(errorCode)} description=${errorDescription}`,
       );
+    });
+    window.webContents.once('did-finish-load', () => {
+      if (entry.view !== 'peek') {
+        return;
+      }
+      this.options.log(`review peek did-finish-load key=${entry.layoutKey} bounds=${formatBounds(window.getBounds())}`);
+      setTimeout(() => {
+        if (!window.isDestroyed()) {
+          this.options.log(`review peek post-load(900ms) key=${entry.layoutKey} bounds=${formatBounds(window.getBounds())}`);
+        }
+      }, 900);
     });
     this.options.load(window.webContents, entry.view);
     this.options.log(`review window opened: ${window.getTitle()}`);
@@ -1172,6 +1291,8 @@ export class ReviewWindows {
     }
     panel.visible = true;
     this.placePanel(panel, place);
+    // Only the person's own move is a choice; where the panel lands otherwise is not.
+    this.options.layout?.rememberPanelPlace(this.panelLayoutKey(panel), panel.place);
     this.focusPanel(panel);
   }
 
@@ -1326,6 +1447,7 @@ export class ReviewWindows {
       focusCount: 0,
       flushedForClose: false,
       view: 'panel',
+      peekStart: null,
       pairKey: init.pairKey,
       pairIdentity: null,
       showDiscussionOnLoad: null,
@@ -1386,7 +1508,6 @@ export class ReviewWindows {
     }
     panel.place = place;
     panel.host = host;
-    this.options.layout?.rememberPanelPlace(this.panelLayoutKey(panel), place);
     // DSP-167: docked, the panel is zoomed with its code window; in its own window, with that.
     this.options.zoom?.attach(panel.view.webContents, host === null ? panel.frame : host.window);
     if (host === null) {
@@ -1463,9 +1584,12 @@ export class ReviewWindows {
     if (panel === undefined || panel.host !== entry) {
       return;
     }
-    const others = this.list().some((other) => other !== entry && other.view !== 'panel' && other.pairKey === entry.pairKey);
+    const others = this.list().some((other) => other !== entry && other.view !== 'panel' && other.view !== 'follow' && other.view !== 'peek' && other.pairKey === entry.pairKey);
     if (others && !this.quitRequested) {
-      this.placePanel(panel, 'window');
+      // Unless the person chose this window, the panel stays docked in the review's other code window.
+      const other: 'diff' | 'walk' = entry.view === 'walk' ? 'diff' : 'walk';
+      const chosen = this.options.layout?.panelPlaceFor(this.panelLayoutKey(panel)) ?? null;
+      this.placePanel(panel, chosen === null || chosen === other ? other : 'window');
     } else {
       entry.window.contentView.removeChildView(panel.view);
       panel.host = null;
@@ -1474,8 +1598,8 @@ export class ReviewWindows {
 
   /** After a code window has gone: the panel goes with the review's last one. */
   private panelAfterClose(entry: ReviewWindowEntry): void {
-    // DSP-190: a follow window is not a code window; closing it changes nothing of the panel.
-    if (entry.view === 'panel' || entry.view === 'follow' || entry.pairKey === null) {
+    // Follow and peek windows are not code windows; closing one changes nothing of the panel.
+    if (entry.view === 'panel' || entry.view === 'follow' || entry.view === 'peek' || entry.pairKey === null) {
       return;
     }
     this.panelAfterLeaving(entry.pairKey);
@@ -1487,7 +1611,7 @@ export class ReviewWindows {
     if (panel === undefined) {
       return;
     }
-    const others = this.list().some((other) => other.view !== 'panel' && other.view !== 'follow' && other.pairKey === pairKey);
+    const others = this.list().some((other) => other.view !== 'panel' && other.view !== 'follow' && other.view !== 'peek' && other.pairKey === pairKey);
     if (!others) {
       panel.closing = true;
       if (!panel.frame.isDestroyed()) {
@@ -1498,28 +1622,60 @@ export class ReviewWindows {
     this.tellPanelState(panel);
   }
 
-  /** A code window of the review opened or learned its pair: the panel may now dock there. */
+  /**
+   * A code window of the review opened or learned its pair: the panel may now dock there. A panel
+   * in its own window only because no code window could take it moves in, as it would have opened.
+   */
   panelOffersChanged(pairKey: string | null): void {
     const panel = pairKey === null ? undefined : this.panels.get(pairKey);
-    if (panel !== undefined) {
-      this.tellPanelState(panel);
+    if (panel === undefined) {
+      return;
     }
+    if (panel.place === 'window' && !panel.entry.contents.isDestroyed()) {
+      const chosen = this.options.layout?.panelPlaceFor(this.panelLayoutKey(panel)) ?? null;
+      const wanted = chosen === 'window' ? null : this.defaultPlace(panel, chosen);
+      if (wanted !== null && wanted !== 'window') {
+        this.placePanel(panel, wanted);
+        return;
+      }
+    }
+    this.tellPanelState(panel);
+  }
+
+  /**
+   * Where the panel goes when the person has not put it elsewhere: docked, in the walk window
+   * when the review has one open, else in its diff window; its own window only when neither is.
+   * `chosen` (diff or walk) is tried first.
+   */
+  private defaultPlace(panel: Panel, chosen: 'diff' | 'walk' | null): PanelPlace {
+    const key = panel.entry.pairKey ?? '';
+    for (const view of chosen === 'diff' ? (['diff', 'walk'] as const) : (['walk', 'diff'] as const)) {
+      if (this.codeWindow(key, view) !== null) {
+        return view;
+      }
+    }
+    return 'window';
   }
 
   private cachedPreferences: { readonly explanationBounds?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }; readonly discussionPlace?: 'diff' | 'walk' } | null = null;
 
-  /** Where the person last put the panel; its own window the first time, and when that window is gone. */
+  /**
+   * Where the person last put the panel, for this review or any; docked in the walk window (else
+   * the diff window) when they never chose, so a new reviewer starts with one window per view.
+   */
   private async preferredPlace(panel: Panel): Promise<PanelPlace> {
     const fromLocal = this.options.layout?.panelPlaceFor(this.panelLayoutKey(panel));
-    if (fromLocal !== null && fromLocal !== undefined) {
-      return fromLocal;
-    }
-    const answer = await this.options.host.getPreferences();
-    if (isReviewHostError(answer)) {
+    if (fromLocal === 'window') {
       return 'window';
     }
-    this.cachedPreferences = answer;
-    return answer.discussionPlace ?? 'window';
+    if (fromLocal === 'diff' || fromLocal === 'walk') {
+      return this.defaultPlace(panel, fromLocal);
+    }
+    const answer = await this.options.host.getPreferences();
+    if (!isReviewHostError(answer)) {
+      this.cachedPreferences = answer;
+    }
+    return this.defaultPlace(panel, isReviewHostError(answer) ? null : (answer.discussionPlace ?? null));
   }
 
   /** Ask the view to save what it holds and wait for the answer, within a bound. */

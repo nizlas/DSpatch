@@ -13,6 +13,7 @@ import {
   buildEnvelopePrompt,
   deepenFrom,
   emptyDiscussionRecord,
+  peekPresentationFrom,
   recapFor,
   splitCodeAnswer,
   subjectLine,
@@ -36,7 +37,7 @@ import {
   type SelectionQuote,
   quoteFrom,
 } from '../shared/review-discussion';
-import { PROFILE_PROMPT_NAMES, readingContextSection } from '../shared/presentation-profiles';
+import { PRESENTATION_INSTRUCTION_VERSION, PROFILE_PROMPT_NAMES, readingContextSection } from '../shared/presentation-profiles';
 import type { StepExplanationEvent } from '../shared/step-explanations';
 import { toolActivity, type StepAnswer } from '../shared/review-pair';
 import { AttemptLedger } from './attempt-ledger';
@@ -867,7 +868,13 @@ export class ReviewDiscussionService {
     return {
       answerId,
       envelope: asked.envelope,
-      section: { question: asked.text, answer: splitCodeAnswer(answer.text).shown, ...(earlier.length === 0 ? {} : { earlier }) },
+      section: {
+        question: asked.text,
+        answer: splitCodeAnswer(answer.text).shown,
+        ...(earlier.length === 0 ? {} : { earlier }),
+        // DSP-232: a Peek explanation was asked in a profile; its simpler one stays in it.
+        ...(asked.presentation === undefined || asked.presentation.profile === 'original' ? {} : { profile: asked.presentation.profile }),
+      },
     };
   }
 
@@ -966,13 +973,15 @@ export class ReviewDiscussionService {
       // DSP-184: a question about the step carries the explanation the person reads in Step, as
       // hidden context; no profile section: a profile changes the step's explanation, not the conversation.
       const reading = simplified === null ? readingFrom(raw.reading) : null;
+      // DSP-232: a Peek explanation is written in the profile the person reads in, as a step's is.
+      const peek = simplified === null ? peekPresentationFrom(raw.peek) : null;
       prompt = buildEnvelopePrompt(
         envelope,
         question,
         recap === '' ? null : recap,
         session.revisions === null ? null : { folder: session.revisions.section },
         simplified === null ? null : simplified.section,
-        null,
+        peek === null ? null : { profile: peek.profile, mode: peek.mode, shown: peek.shown ?? [], subject: 'the definition this question is about' },
         reading === null ? null : readingContextSection(reading),
       );
       const questionId = this.nextId('q');
@@ -999,6 +1008,7 @@ export class ReviewDiscussionService {
         })(),
         ...(simplified === null ? {} : { simplifies: simplified.answerId }),
         ...(reading === null ? {} : { readingContext: true }),
+        ...(peek === null ? {} : { presentation: { profile: peek.profile, version: PRESENTATION_INSTRUCTION_VERSION } }),
       };
       this.messages.push(message);
       this.switchNotice = null;

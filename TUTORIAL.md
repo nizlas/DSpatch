@@ -160,7 +160,7 @@ The agent's answer is an explanation, not an executed test. A reference being va
 
 ### 5. Arrange the discussion where it is comfortable
 
-Each review has one panel with one Discussion. It opens in its own window by default and can be docked into the diff or walk window. Its placement controls let you move it again without starting a new conversation.
+Each review has one panel with one Discussion. By default it is docked in the walk window (or the diff window when no walk window is open); you can move it to its own window or the other code window, and DSpatch remembers that choice. Its placement controls let you move it again without starting a new conversation.
 
 The history, draft, selected quote and answer in progress move with it. **Discussion** or **Show discussion** brings it back if hidden. Closing the panel hides it; use **Stop** to stop an answer.
 

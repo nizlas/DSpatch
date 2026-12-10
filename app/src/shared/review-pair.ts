@@ -2156,6 +2156,99 @@ export interface DiffLocation {
   readonly threadId?: string;
 }
 
+/** A symbol location a review window asks to open in a dedicated Peek popup. */
+export interface PeekOpenRequest {
+  readonly side: LineSide;
+  readonly path: string;
+  readonly line: number;
+  readonly symbol: string;
+  /** Whether the symbol could be resolved to a local definition before opening Peek. */
+  readonly definitionResolved?: boolean;
+  /** Query suggested for external documentation search when source is not found locally. */
+  readonly docsQuery?: string;
+  /** Whether the selected symbol location is already covered by any walk step reference. */
+  readonly inWalk?: boolean;
+  /** Optional walk-story context for on-demand walk-style explanations. */
+  readonly walkContext?: string;
+  /** The walk step that asked for this peek, when known. */
+  readonly walkId?: string;
+  readonly stepId?: string;
+  /** `path` is an absolute path to installed library/system source, read via `readLibraryFile`. */
+  readonly library?: boolean;
+  /** `path` is relative to this other workspace repository's working copy, read via `readWorkspaceFile`. */
+  readonly workspaceRepository?: string;
+  /**
+   * Every code range the review's walks reference, so Peek can tell whether the *definition*
+   * it shows is covered by a walk (also for a peek opened from a peek).
+   */
+  readonly walkRefs?: readonly PeekWalkRef[];
+  /** The walk definition `walkRefs` come from, so a step can be shown in its walk window. */
+  readonly walkDefinitionPath?: string;
+  /** The prepared explanation of every walk step, so Peek can show those that cover the definition. */
+  readonly walkSteps?: readonly PeekWalkStep[];
+  /** Where the symbol was peeked from (the call site), for an explanation tailored to that entry. */
+  readonly from?: PeekOrigin;
+  /** The profile the person reads explanations in, and the one the walk's own were written in. */
+  readonly presentation?: PeekPresentationChoice;
+}
+
+/** The explanation profile a Peek opens in, and how the walk's prepared explanations were written. */
+export interface PeekPresentationChoice {
+  readonly profile: 'essens' | 'standard' | 'pedagog';
+  /** The walk's own profile and instruction version; absent for an older walk. */
+  readonly walkProfile?: string;
+  readonly walkVersion?: number;
+}
+
+/** Where a peek was opened from: the line the symbol was right-clicked on. */
+export interface PeekOrigin {
+  readonly side: LineSide;
+  readonly path: string;
+  readonly line: number;
+  /** Set when that line is in another workspace repository's working copy. */
+  readonly repository?: string;
+}
+
+/** A walk step's prepared explanation, in the review's language, as Peek shows it. */
+export interface PeekWalkStep {
+  readonly walkId: string;
+  readonly walkTitle: string;
+  readonly stepId: string;
+  /** 1-based position of the step in its walk, and the walk's number of steps. */
+  readonly index: number;
+  readonly count: number;
+  readonly title: string;
+  readonly summary: string;
+  readonly body: string;
+  readonly why: string;
+  readonly details: string;
+}
+
+/** One code range a walk step references. */
+export interface PeekWalkRef {
+  readonly side: LineSide;
+  readonly path: string;
+  readonly start: number;
+  readonly end: number;
+  /** The step that references the range, e.g. `W1.8`, and its title. */
+  readonly stepId?: string;
+  readonly stepTitle?: string;
+  /** The walk the step belongs to, e.g. `W1`. */
+  readonly walkId?: string;
+  /** The range is evidence of the step, not one of its places. */
+  readonly evidence?: boolean;
+  /** Which of the step's places the range is (0 when it is evidence, not a place). */
+  readonly placeIndex?: number;
+}
+
+/** Sent to a walk window: show this step, and keep the way back to where it was. */
+export interface WalkStepRequest {
+  readonly stepId: string;
+  readonly placeIndex: number;
+  /** Who asked, said on the way-back bar. */
+  readonly from: string;
+}
+
 /**
  * How two chosen commits relate in Git's history, which decides which is From and which
  * is To. Only ancestry decides: not dates, not the order of the log, not the order of the
@@ -2190,6 +2283,35 @@ export interface PairChangedEvent {
   readonly record: PairRecord;
 }
 
+/** A symbol search hit in one repository of the current workspace. */
+export interface WorkspaceSymbolHit {
+  readonly repository: string;
+  readonly path: string;
+  readonly line: number;
+  readonly text: string;
+}
+
+/** A line of the reviewed revision that has a symbol as a whole word. */
+export interface PairSymbolHit {
+  readonly path: string;
+  readonly line: number;
+  readonly text: string;
+}
+
+/**
+ * A definition found in installed library/system source (Python stdlib and site-packages,
+ * C/C++ system headers). Never another user repository outside the workspace.
+ */
+export interface LibrarySymbolHit {
+  readonly language: 'python' | 'c';
+  /** The library root the hit was found under. */
+  readonly root: string;
+  /** Absolute path of the library file. */
+  readonly path: string;
+  readonly line: number;
+  readonly text: string;
+}
+
 /** The channels of the pair bridge. `review-preload.ts` repeats them as literals. */
 export const REVIEW_PAIR_CHANNELS = {
   start: 'dspatch:review-pair-start',
@@ -2200,6 +2322,12 @@ export const REVIEW_PAIR_CHANNELS = {
   forWalk: 'dspatch:review-pair-for-walk',
   readFile: 'dspatch:review-pair-read-file',
   readContextFile: 'dspatch:review-pair-read-context-file',
+  workspaceSearch: 'dspatch:review-pair-workspace-search',
+  searchPair: 'dspatch:review-pair-search-pair',
+  searchWorkspaceSymbol: 'dspatch:review-pair-search-workspace-symbol',
+  readWorkspaceFile: 'dspatch:review-pair-read-workspace-file',
+  librarySearch: 'dspatch:review-pair-library-search',
+  readLibraryFile: 'dspatch:review-pair-read-library-file',
   state: 'dspatch:review-pair-state',
   mark: 'dspatch:review-pair-mark',
   savePosition: 'dspatch:review-pair-save-position',
@@ -2216,6 +2344,8 @@ export const REVIEW_PAIR_CHANNELS = {
   walkLoopRecord: 'dspatch:review-pair-walk-loop-record',
   walkLoopRunView: 'dspatch:review-pair-walk-loop-run-view',
   openFollow: 'dspatch:review-pair-open-follow',
+  openPeek: 'dspatch:review-pair-open-peek',
+  showWalkStep: 'dspatch:review-pair-show-walk-step',
   thread: 'dspatch:review-pair-thread',
 } as const;
 
@@ -2224,6 +2354,9 @@ export const REVIEW_PAIR_CHANGED = 'dspatch:review-pair-changed';
 
 /** The diff window is asked to show a place (from `Show in diff`). */
 export const REVIEW_PAIR_NAVIGATE = 'dspatch:review-pair-navigate';
+
+/** A walk window is asked to show one of its steps (from Peek). */
+export const REVIEW_PAIR_WALK_STEP = 'dspatch:review-pair-walk-step';
 
 export interface MarkRequestInput {
   readonly op: PairMark['op'];
@@ -2257,6 +2390,24 @@ export interface ReviewPairBridge {
    * as context; read from Git, never from a working copy. Reading it reviews nothing.
    */
   readContextFile(key: string, repository: string, path: string, commit: string): Promise<PairAnswer<ContextFileView>>;
+  /** Search for a symbol across every known repository in this workspace. */
+  workspaceSearch(query: string): Promise<PairAnswer<{ readonly hits: readonly WorkspaceSymbolHit[]; readonly truncated: boolean }>>;
+  /** Lines of the reviewed revision (`side` of the pair) with `symbol` as a whole word. */
+  searchPair(key: string, side: LineSide, symbol: string): Promise<PairAnswer<{ readonly hits: readonly PairSymbolHit[]; readonly truncated: boolean }>>;
+  /**
+   * Lines with `symbol` as a whole word in the working copy of every other repository of the
+   * open workspace (not the reviewed one, which {@link searchPair} reads at its commit).
+   */
+  searchWorkspaceSymbol(key: string, symbol: string): Promise<PairAnswer<{ readonly hits: readonly WorkspaceSymbolHit[]; readonly truncated: boolean }>>;
+  /** A file of the working copy of a workspace repository {@link searchWorkspaceSymbol} found. */
+  readWorkspaceFile(repository: string, path: string): Promise<PairAnswer<{ readonly text: string | null; readonly binary: boolean }>>;
+  /**
+   * Search installed library/system source for a definition of `symbol`, in the language of
+   * `fromPath` (Python stdlib/site-packages, C/C++ system headers). Best hit first.
+   */
+  librarySearch(symbol: string, fromPath: string): Promise<PairAnswer<{ readonly hits: readonly LibrarySymbolHit[] }>>;
+  /** Read a file under one of the library roots {@link librarySearch} searches. Read-only. */
+  readLibraryFile(path: string): Promise<PairAnswer<{ readonly text: string | null; readonly binary: boolean }>>;
   state(key: string): Promise<PairAnswer<PairRecord>>;
   mark(key: string, request: MarkRequestInput): Promise<PairAnswer<PairRecord>>;
   savePosition(key: string, position: PairPosition): Promise<PairAnswer<{ readonly saved: true }>>;
@@ -2292,6 +2443,8 @@ export interface ReviewPairBridge {
   walkLoopRunView(key: string, jobId: string): Promise<PairAnswer<WalkLoopRunSnapshot>>;
   /** DSP-190: open (or bring to the front) the window that follows this preparation. Starts nothing. */
   openFollow(key: string, jobId: string): Promise<{ readonly ok: boolean; readonly note: string }>;
+  /** Open a dedicated Peek popup for one symbol location (DSP-232, Phase 1). */
+  openPeek(key: string, request: PeekOpenRequest): Promise<{ readonly ok: boolean; readonly note: string }>;
   /** DSP-190: the run events of every walk loop of this window's review; the listener drops what is not its job's. */
   onRunEvent(listener: (event: WalkLoopRunEvent) => void): () => void;
   /**
@@ -2301,6 +2454,10 @@ export interface ReviewPairBridge {
   thread(key: string, request: ThreadActionRequest): Promise<PairAnswer<PairRecord>>;
   onChanged(listener: (event: PairChangedEvent) => void): () => void;
   onNavigate(listener: (location: DiffLocation) => void): () => void;
+  /** Peek: show a step in the walk window of this review that shows `definitionPath`. */
+  showWalkStep(key: string, definitionPath: string, request: WalkStepRequest): Promise<{ readonly ok: boolean; readonly note: string }>;
+  /** A walk window is asked to show one of its steps. */
+  onWalkStep(listener: (request: WalkStepRequest) => void): () => void;
 }
 
 // --- What changed inside the changed lines -------------------------------------------

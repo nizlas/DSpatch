@@ -193,6 +193,7 @@ import type { SampleProjectListing } from '../main/sample-projects';
 import { readDirectoryPage, readFileForViewing } from '../main/workspace-tree';
 import { ReviewHost } from './review-host';
 import { ReviewPairs, pairKeyOf } from './review-pairs';
+import { librarySearch, readLibraryFile } from './review-library-source';
 import { earlierDiscussion, pairEnvelopeSource } from './review-pair-discussion';
 import { definitionFrom } from '../shared/review-agent';
 import { ReviewAgentJobs } from './review-agent-jobs';
@@ -4481,7 +4482,7 @@ function envelopeSourceFor(sessionId: string): EnvelopeSource {
  */
 function pairDiscussionIdentity(identity: DiscussionIdentity): DiscussionIdentity {
   const pair = { repository: identity.repository, base: identity.base, target: identity.target };
-  return { key: pairKeyOf(pair), ...pair, definitionPath: '' };
+  return { key: identity.key.trim() === '' ? pairKeyOf(pair) : identity.key, ...pair, definitionPath: '' };
 }
 
 /** Where a window's question gets its context: a walk's review, or the diff's revision pair. */
@@ -4558,6 +4559,14 @@ function registerReviewMethods(): void {
     const opened = typeof key === 'string' ? requireReviewPairs().opened(key) : null;
     return reviewContexts === null ? { error: 'Review is not ready.' } : reviewContexts.readFile(key, opened?.pair ?? null, repository, filePath, commit);
   });
+  handle('reviewPair.workspaceSearch', (_event, query: unknown) => requireReviewPairs().workspaceSearch(query));
+  handle('reviewPair.searchPair', (_event, key: unknown, side: unknown, symbol: unknown) => requireReviewPairs().searchPair(key, side, symbol));
+  handle('reviewPair.searchWorkspaceSymbol', (_event, key: unknown, symbol: unknown) =>
+    requireReviewPairs().searchWorkspaceSymbol(key, symbol, openWorkspaceFolders()),
+  );
+  handle('reviewPair.readWorkspaceFile', (_event, repository: unknown, filePath: unknown) => requireReviewPairs().readWorkspaceFile(repository, filePath));
+  handle('reviewPair.librarySearch', (_event, symbol: unknown, fromPath: unknown) => librarySearch(symbol, fromPath));
+  handle('reviewPair.readLibraryFile', (_event, filePath: unknown) => readLibraryFile(filePath));
   handle('reviewPair.state', (_event, key: unknown) => requireReviewPairs().state(key));
   handle('reviewPair.mark', (_event, key: unknown, request: unknown) => requireReviewPairs().mark(key, request));
   handle('reviewPair.savePosition', (_event, key: unknown, position: unknown) =>
@@ -4604,6 +4613,8 @@ function registerReviewMethods(): void {
   // The way into review lists the reviews not ended; ending one approves nothing.
   handle('reviewPair.ongoing', () => requireReviewPairs().ongoing());
   handle('reviewPair.end', (_event, pair: unknown) => requireReviewPairs().end(pair));
+  // DSP-186: deleting a review removes its record; caller closes windows first.
+  handle('reviewPair.delete', (_event, review: unknown) => requireReviewPairs().remove(review));
   // DSP-152: preparing walks and delegated review, started only by an explicit request.
   handle('reviewPair.agents', (_event, key: unknown, opener: unknown) => requireReviewAgentJobs().agents(key, opener));
   handle('reviewPair.startJob', (_event, key: unknown, request: unknown) => {
@@ -4615,6 +4626,9 @@ function registerReviewMethods(): void {
   });
   handle('reviewPair.thread', (_event, key: unknown, request: unknown) => requireReviewPairs().thread(key, request));
   handle('reviewPair.cancelJob', (_event, key: unknown, jobId: unknown) => requireReviewAgentJobs().cancel(key, jobId));
+  // DSP-189/190: read-only views of one prepared walk run.
+  handle('reviewPair.walkLoopRecord', (_event, key: unknown, jobId: unknown) => requireReviewAgentJobs().walkLoopRecord(key, jobId));
+  handle('reviewPair.walkLoopRunView', (_event, key: unknown, jobId: unknown) => requireReviewAgentJobs().walkLoopRunView(key, jobId));
 
   handle('discussion.load', (_event, target: DiscussionTarget, request: unknown) =>
     discussionOf(target).load(
@@ -5206,7 +5220,7 @@ export function startProjectHost(start: ProjectHostStart): Readonly<Record<strin
       policyLine: (provider) =>
         `${provider === 'copilot' ? describeCopilotPolicy(COPILOT_ANALYSIS_POLICY) : describePermissionPolicy(ANALYSIS_PERMISSIONS)}, in a folder holding the two revisions only${provider === 'copilot' ? `. ${COPILOT_EXCLUSION_NOTE}` : ''}`,
       hold: (identity, holder) =>
-        requireReviewAgentJobs().holdForDiscussion({ repository: identity.repository, base: identity.base, target: identity.target }, holder),
+        requireReviewAgentJobs().holdForDiscussion(identity.key, { repository: identity.repository, base: identity.base, target: identity.target }, holder),
     },
     log: (message) => {
       log(`[review] ${message}`);

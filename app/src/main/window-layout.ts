@@ -20,6 +20,11 @@ interface SavedWindowLayout {
 
 interface SavedPanelLayout {
   readonly place?: 'window' | 'diff' | 'walk';
+  /**
+   * The person put the panel at `place` themselves. A place without it was where the panel
+   * happened to be (the old default, a window closed under it) and is not a choice.
+   */
+  readonly chosen?: true;
   readonly dockedWidth?: { readonly diff?: number; readonly walk?: number };
 }
 
@@ -27,6 +32,8 @@ interface SavedLayoutFile {
   readonly version: 1;
   readonly windows: Readonly<Record<string, SavedWindowLayout>>;
   readonly panels: Readonly<Record<string, SavedPanelLayout>>;
+  /** The place the person last chose for a review's panel, for reviews with no choice of their own. */
+  readonly panelChoice?: 'window' | 'diff' | 'walk';
 }
 
 export interface LayoutPlacement {
@@ -83,6 +90,7 @@ function panelOf(raw: unknown): SavedPanelLayout | null {
   const walk = widthRecord === null ? null : whole(widthRecord['walk']);
   return {
     ...(place === undefined ? {} : { place }),
+    ...(place !== undefined && value['chosen'] === true ? { chosen: true as const } : {}),
     ...(diff === null && walk === null
       ? {}
       : {
@@ -120,7 +128,8 @@ function parse(text: string): SavedLayoutFile {
         panels[key] = entry;
       }
     }
-    return { version: 1, windows, panels };
+    const choice = value['panelChoice'];
+    return { version: 1, windows, panels, ...(choice === 'window' || choice === 'diff' || choice === 'walk' ? { panelChoice: choice } : {}) };
   } catch {
     return EMPTY;
   }
@@ -253,13 +262,19 @@ export class WindowLayoutStore {
     });
   }
 
+  /** The place the person chose for this review's panel, else the one they last chose for any; `null` when they never chose. */
   panelPlaceFor(key: string): 'window' | 'diff' | 'walk' | null {
-    return this.read().panels[key]?.place ?? null;
+    const own = this.read().panels[key];
+    if (own?.chosen === true && own.place !== undefined) {
+      return own.place;
+    }
+    return this.read().panelChoice ?? null;
   }
 
+  /** The person put the review's panel here: kept for this review and as the choice for others. */
   rememberPanelPlace(key: string, place: 'window' | 'diff' | 'walk'): void {
     const current = this.read().panels[key] ?? {};
-    const next = { ...this.read(), panels: { ...this.read().panels, [key]: { ...current, place } } };
+    const next = { ...this.read(), panels: { ...this.read().panels, [key]: { ...current, place, chosen: true as const } }, panelChoice: place };
     this.data = next;
     this.write(next);
   }

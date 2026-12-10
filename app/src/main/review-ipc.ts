@@ -31,6 +31,10 @@ import {
   type PairOpenOutcome,
   type PairWalk,
   type PairWindowStart,
+  type PeekOpenRequest,
+  type PeekOrigin,
+  type PeekPresentationChoice,
+  type PeekWalkStep,
   type PanelFollow,
   type ReviewRepository,
 } from '../shared/review-pair';
@@ -111,6 +115,135 @@ function locationFrom(raw: unknown): DiffLocation | null {
     : null;
 }
 
+function peekRequestFrom(raw: unknown): PeekOpenRequest | null {
+  if (typeof raw !== 'object' || raw === null) {
+    return null;
+  }
+  const value = raw as Record<string, unknown>;
+  if ((value['side'] !== 'base' && value['side'] !== 'target') || typeof value['path'] !== 'string' || !Number.isInteger(value['line']) || typeof value['symbol'] !== 'string') {
+    return null;
+  }
+  const symbol = value['symbol'].trim();
+  if (symbol === '' || symbol.length > 200 || (value['line'] as number) < 1) {
+    return null;
+  }
+  const walkContext = typeof value['walkContext'] === 'string' ? value['walkContext'].trim().slice(0, 2000) : '';
+  const walkSteps = peekWalkStepsFrom(value['walkSteps']);
+  const from = peekOriginFrom(value['from']);
+  const presentation = peekPresentationChoiceFrom(value['presentation']);
+  const docsQuery = typeof value['docsQuery'] === 'string' ? value['docsQuery'].trim().slice(0, 300) : '';
+  const walkRefs = (Array.isArray(value['walkRefs']) ? (value['walkRefs'] as unknown[]) : [])
+    .slice(0, 5000)
+    .flatMap((raw): { side: 'base' | 'target'; path: string; start: number; end: number; stepId?: string; stepTitle?: string; walkId?: string; evidence?: boolean; placeIndex?: number }[] => {
+      if (typeof raw !== 'object' || raw === null) {
+        return [];
+      }
+      const ref = raw as Record<string, unknown>;
+      const side = ref['side'];
+      const start = ref['start'];
+      const end = ref['end'];
+      return (side === 'base' || side === 'target') && typeof ref['path'] === 'string' && Number.isInteger(start) && Number.isInteger(end)
+        ? [
+            {
+              side,
+              path: ref['path'],
+              start: start as number,
+              end: end as number,
+              ...(typeof ref['stepId'] === 'string' && ref['stepId'] !== '' ? { stepId: ref['stepId'].slice(0, 100) } : {}),
+              ...(typeof ref['stepTitle'] === 'string' && ref['stepTitle'] !== '' ? { stepTitle: ref['stepTitle'].slice(0, 300) } : {}),
+              ...(typeof ref['walkId'] === 'string' && ref['walkId'] !== '' ? { walkId: ref['walkId'].slice(0, 100) } : {}),
+              ...(ref['evidence'] === true ? { evidence: true } : {}),
+              ...(Number.isInteger(ref['placeIndex']) && (ref['placeIndex'] as number) >= 0 ? { placeIndex: ref['placeIndex'] as number } : {}),
+            },
+          ]
+        : [];
+    });
+  return {
+    side: value['side'],
+    path: value['path'],
+    line: value['line'] as number,
+    symbol,
+    ...(typeof value['definitionResolved'] === 'boolean' ? { definitionResolved: value['definitionResolved'] } : {}),
+    ...(docsQuery === '' ? {} : { docsQuery }),
+    ...(typeof value['inWalk'] === 'boolean' ? { inWalk: value['inWalk'] } : {}),
+    ...(walkContext === '' ? {} : { walkContext }),
+    ...(typeof value['walkId'] === 'string' && value['walkId'] !== '' ? { walkId: value['walkId'] } : {}),
+    ...(typeof value['stepId'] === 'string' && value['stepId'] !== '' ? { stepId: value['stepId'] } : {}),
+    ...(value['library'] === true ? { library: true } : {}),
+    ...(typeof value['workspaceRepository'] === 'string' && value['workspaceRepository'] !== '' ? { workspaceRepository: value['workspaceRepository'] } : {}),
+    ...(walkRefs.length === 0 ? {} : { walkRefs }),
+    ...(typeof value['walkDefinitionPath'] === 'string' && value['walkDefinitionPath'] !== '' ? { walkDefinitionPath: value['walkDefinitionPath'] } : {}),
+    ...(walkSteps.length === 0 ? {} : { walkSteps }),
+    ...(from === null ? {} : { from }),
+    ...(presentation === null ? {} : { presentation }),
+  };
+}
+
+function peekPresentationChoiceFrom(raw: unknown): PeekPresentationChoice | null {
+  if (typeof raw !== 'object' || raw === null) {
+    return null;
+  }
+  const value = raw as Record<string, unknown>;
+  const profile = value['profile'];
+  if (profile !== 'essens' && profile !== 'standard' && profile !== 'pedagog') {
+    return null;
+  }
+  const walkProfile = value['walkProfile'];
+  const walkVersion = value['walkVersion'];
+  return {
+    profile,
+    ...(typeof walkProfile === 'string' && /^[a-z]{1,20}$/.test(walkProfile) ? { walkProfile } : {}),
+    ...(Number.isInteger(walkVersion) && (walkVersion as number) >= 0 ? { walkVersion: walkVersion as number } : {}),
+  };
+}
+
+const PEEK_STEP_TEXT_MAX = 20_000;
+
+function peekWalkStepsFrom(raw: unknown): PeekWalkStep[] {
+  const text = (value: unknown, max: number): string => (typeof value === 'string' ? value.slice(0, max) : '');
+  return (Array.isArray(raw) ? (raw as unknown[]) : []).slice(0, 1000).flatMap((entry): PeekWalkStep[] => {
+    if (typeof entry !== 'object' || entry === null) {
+      return [];
+    }
+    const step = entry as Record<string, unknown>;
+    const walkId = text(step['walkId'], 100);
+    const stepId = text(step['stepId'], 100);
+    if (walkId === '' || stepId === '' || !Number.isInteger(step['index']) || !Number.isInteger(step['count'])) {
+      return [];
+    }
+    return [
+      {
+        walkId,
+        walkTitle: text(step['walkTitle'], 300),
+        stepId,
+        index: step['index'] as number,
+        count: step['count'] as number,
+        title: text(step['title'], 300),
+        summary: text(step['summary'], PEEK_STEP_TEXT_MAX),
+        body: text(step['body'], PEEK_STEP_TEXT_MAX),
+        why: text(step['why'], PEEK_STEP_TEXT_MAX),
+        details: text(step['details'], PEEK_STEP_TEXT_MAX),
+      },
+    ];
+  });
+}
+
+function peekOriginFrom(raw: unknown): PeekOrigin | null {
+  if (typeof raw !== 'object' || raw === null) {
+    return null;
+  }
+  const value = raw as Record<string, unknown>;
+  const line = value['line'];
+  return (value['side'] === 'base' || value['side'] === 'target') && typeof value['path'] === 'string' && value['path'] !== '' && Number.isInteger(line) && (line as number) >= 1
+    ? {
+        side: value['side'],
+        path: value['path'].slice(0, 2000),
+        line: line as number,
+        ...(typeof value['repository'] === 'string' && value['repository'] !== '' ? { repository: value['repository'].slice(0, 2000) } : {}),
+      }
+    : null;
+}
+
 function pairLabel(open: OpenPair): string {
   return `${open.repositoryName} · ${open.base.hash.slice(0, 7)}→${open.target.hash.slice(0, 7)}`;
 }
@@ -132,7 +265,7 @@ function discussionIdentityOf(entry: ReviewWindowEntry): DiscussionIdentity | nu
   if (identity !== null) {
     return { key: entry.pairKey ?? '', repository: identity.repository, base: identity.base, target: identity.target, definitionPath: identity.definitionPath };
   }
-  const pair = entry.view === 'diff' ? entry.pairIdentity : null;
+  const pair = entry.pairIdentity;
   return pair === null ? null : { key: entry.pairKey ?? '', repository: pair.repository, base: pair.base, target: pair.target, definitionPath: '' };
 }
 
@@ -154,8 +287,20 @@ export function registerReviewIpc(
   };
 
   ipcMain.handle(REVIEW_CHANNELS.initial, (event): ReviewOpenOutcome => entryOf(event).initial);
+  ipcMain.handle(REVIEW_CHANNELS.peekStart, (event) => entryOf(event).peekStart);
   ipcMain.handle(REVIEW_CHANNELS.choose, (event): Promise<ReviewOpenOutcome> => windows.choose(entryOf(event)));
   ipcMain.handle(REVIEW_CHANNELS.reread, (event): Promise<ReviewOpenOutcome> => windows.reread(entryOf(event)));
+  ipcMain.handle(REVIEW_CHANNELS.resize, (event, width: unknown, height: unknown): { readonly resized: boolean } => {
+    const entry = entryOf(event);
+    if (!Number.isFinite(width) || !Number.isFinite(height)) {
+      return { resized: false };
+    }
+    const wantedWidth = Math.max(640, Math.round(width as number));
+    const wantedHeight = Math.max(480, Math.round(height as number));
+    entry.window.setSize(wantedWidth, wantedHeight);
+    log(`[review] review window resized by renderer to ${String(wantedWidth)}x${String(wantedHeight)} (${entry.view})`);
+    return { resized: true };
+  });
   ipcMain.handle(REVIEW_CHANNELS.readFile, async (event, side: RevisionSide, filePath: string): Promise<ReviewFileOutcome> => {
     const answer = await host.readFile({ sessionId: entryOf(event).sessionId, side, path: filePath });
     return isReviewHostError(answer) ? fileFailure(answer) : answer;
@@ -265,6 +410,28 @@ export function registerReviewIpc(
   ipcMain.handle(REVIEW_PAIR_CHANNELS.readContextFile, async (event, key: unknown, repository: unknown, filePath: unknown, commit: unknown) =>
     pairs.call('reviewPair.readContextFile', keyOf(entryOf(event), key), repository, filePath, commit),
   );
+  ipcMain.handle(REVIEW_PAIR_CHANNELS.workspaceSearch, async (event, query: unknown) => {
+    entryOf(event);
+    return pairs.call('reviewPair.workspaceSearch', query);
+  });
+  ipcMain.handle(REVIEW_PAIR_CHANNELS.searchPair, async (event, key: unknown, side: unknown, symbol: unknown) =>
+    pairs.call('reviewPair.searchPair', keyOf(entryOf(event), key), side, symbol),
+  );
+  ipcMain.handle(REVIEW_PAIR_CHANNELS.searchWorkspaceSymbol, async (event, key: unknown, symbol: unknown) =>
+    pairs.call('reviewPair.searchWorkspaceSymbol', keyOf(entryOf(event), key), symbol),
+  );
+  ipcMain.handle(REVIEW_PAIR_CHANNELS.readWorkspaceFile, async (event, repository: unknown, filePath: unknown) => {
+    entryOf(event);
+    return pairs.call('reviewPair.readWorkspaceFile', repository, filePath);
+  });
+  ipcMain.handle(REVIEW_PAIR_CHANNELS.librarySearch, async (event, symbol: unknown, fromPath: unknown) => {
+    entryOf(event);
+    return pairs.call('reviewPair.librarySearch', symbol, fromPath);
+  });
+  ipcMain.handle(REVIEW_PAIR_CHANNELS.readLibraryFile, async (event, filePath: unknown) => {
+    entryOf(event);
+    return pairs.call('reviewPair.readLibraryFile', filePath);
+  });
   ipcMain.handle(REVIEW_PAIR_CHANNELS.state, async (event, key: unknown) => pairs.call('reviewPair.state', keyOf(entryOf(event), key)));
   ipcMain.handle(REVIEW_PAIR_CHANNELS.mark, async (event, key: unknown, request: unknown) =>
     pairs.call('reviewPair.mark', keyOf(entryOf(event), key), request),
@@ -456,6 +623,29 @@ export function registerReviewIpc(
       return { ok: false, note: 'No preparation was named.' };
     }
     return windows.openFollow(entry, keyOf(entry, key), jobId);
+  });
+  ipcMain.handle(REVIEW_PAIR_CHANNELS.openPeek, async (event, key: unknown, raw: unknown): Promise<{ readonly ok: boolean; readonly note: string }> => {
+    const entry = entryOf(event);
+    const request = peekRequestFrom(raw);
+    if (request === null) {
+      return { ok: false, note: 'Nothing to peek: no symbol location was named.' };
+    }
+    return windows.openPeek(entry, keyOf(entry, key), request);
+  });
+  ipcMain.handle(REVIEW_PAIR_CHANNELS.showWalkStep, async (event, key: unknown, definitionPath: unknown, raw: unknown) => {
+    const entry = entryOf(event);
+    const request = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
+    const stepId = request['stepId'];
+    const placeIndex = request['placeIndex'];
+    const from = request['from'];
+    if (typeof definitionPath !== 'string' || definitionPath === '' || typeof stepId !== 'string' || stepId === '') {
+      return { ok: false, note: 'No walk step was named.' };
+    }
+    return windows.showWalkStep(keyOf(entry, key), definitionPath, {
+      stepId: stepId.slice(0, 100),
+      placeIndex: Number.isInteger(placeIndex) && (placeIndex as number) >= 0 ? (placeIndex as number) : 0,
+      from: typeof from === 'string' ? from.slice(0, 200) : 'Peek',
+    });
   });
   ipcMain.handle(REVIEW_PAIR_CHANNELS.showInDiff, async (event, raw: unknown) => {
     const entry = entryOf(event);

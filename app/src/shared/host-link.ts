@@ -68,6 +68,7 @@ export interface HostLinkBridge {
   useHere(): void;
   browse(folder: string | null): Promise<HostBrowsePage>;
   browseDone(chosen: string | null): void;
+  openLink(url: string): Promise<void>;
 }
 
 /** One thing ssh needs from the person. */

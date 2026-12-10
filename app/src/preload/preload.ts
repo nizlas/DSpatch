@@ -568,6 +568,7 @@ contextBridge.exposeInMainWorld('dspatchHost', {
   browseDone: (chosen: string | null) => {
     ipcRenderer.send('dspatch:host-browse-done', chosen);
   },
+  openLink: (url: string) => ipcRenderer.invoke('dspatch:open-link', url) as Promise<void>,
 } satisfies HostLinkBridge);
 
 // A sandboxed preload loads no module of DSpatch's: SAVE_REMOTE_SETUP_CHANNEL in shared/remote-setup.ts.

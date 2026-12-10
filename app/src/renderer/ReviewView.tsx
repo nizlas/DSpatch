@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 
 import { DiscussionActivity, DiscussionAnswer, PendingLine, ShortThenMore } from './DiscussionAnswer';
 import { Markdown } from './Markdown';
+import { PreparedStepExplanation } from './prepared-explanation';
 import { ReviewDiscussion } from './ReviewDiscussion';
 import { AgentPicker } from './AgentPicker';
 import { AgentReviewResult, attemptLabel, isRunning, JobLine, JobNote, requestFailure } from './PairReview';
@@ -88,13 +89,17 @@ import {
 import { usePresentationProfile, useStepExplanations } from './presentation-choice';
 import type { DeepenRequest, DiscussionMessage, DiscussionRequest, SelectionQuote } from '../shared/review-discussion';
 import { quoteRanges, readQuote } from './walk-selection';
-import { delegationDecisionOf, generationStale, isPairError, type AgentJob, type DelegationBasis, type DelegationScope, type LineRange, type PairFile, type PairRecord, type PairWalk, type PanelFollow, type PanelState, type ReviewPairBridge, type ReviewPanelBridge } from '../shared/review-pair';
+import { delegationDecisionOf, generationStale, isPairError, type AgentJob, type DelegationBasis, type DelegationScope, type LineRange, type PairFile, type PairRecord, type PairWalk, type PanelFollow, type PanelState, type PeekWalkStep, type ReviewPairBridge, type ReviewPanelBridge } from '../shared/review-pair';
 import { lineDecisionsFromPair, pairAgentBeside, pairHolds, pairOpFor, pairRanges } from '../shared/review-pair-walk';
 import { KIND_WORDS, STATUS_WORDS, reviewThreadsOf, threadOfPoint, type ReviewThread } from '../shared/review-threads';
 import { PairKeyContext, ReferenceLinksContext, type ReferenceLinks } from './DiscussionAnswer';
 import { WalkContextPlaces } from './WalkContextPlaces';
 import { MAX_CHARS_LIMIT, parseMaxChars, usePaneMaxChars } from './walk-pane-width';
 import { STATUS_MARK, ThreadCard, ThreadContext, exchangesByThread, replyCountOf, type ThreadActions } from './ReviewThreads';
+import { ExplanationActionsRow } from './ExplanationActionsRow';
+import { definitionChoicesOf, definitionSitesOf, describeDefinitions, type DefinitionChoice, type DefinitionLookup, type DefinitionSite } from './definition-sites';
+import { DefinitionPicker } from './definition-picker';
+import { usePeekHint, type PeekHintHit } from './peek-hint';
 
 declare global {
   interface Window {
@@ -118,6 +123,212 @@ declare global {
  * of the code (a step, a place, a reference) is done there. It keeps no record of its own.
  */
 const PANEL_MODE = new URLSearchParams(window.location.search).get('view') === 'panel';
+
+function escapeRegex(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function firstSymbolOf(text: string): string | null {
+  const found = text.match(/[A-Za-z_][A-Za-z0-9_]*/);
+  return found === null ? null : found[0];
+}
+
+function definitionPatternsOf(path: string, symbol: string): readonly RegExp[] {
+  const escaped = escapeRegex(symbol);
+  const lower = path.toLowerCase();
+  if (lower.endsWith('.py')) {
+    return [new RegExp(`^\\s*(?:async\\s+)?def\\s+${escaped}\\b`), new RegExp(`^\\s*class\\s+${escaped}\\b`)];
+  }
+  if (lower.endsWith('.rs')) {
+    return [new RegExp(`^\\s*(?:pub\\s+)?(?:async\\s+)?fn\\s+${escaped}\\b`), new RegExp(`^\\s*(?:pub\\s+)?(?:struct|enum|trait|impl)\\s+${escaped}\\b`)];
+  }
+  if (lower.endsWith('.sh') || lower.endsWith('.bash')) {
+    return [new RegExp(`^\\s*(?:function\\s+)?${escaped}\\s*\\(\\)\\s*\\{`)];
+  }
+  return [
+    new RegExp(`^\\s*(?:template\\s*<[^>]+>\\s*)?(?:[A-Za-z_][\\w:<>,*&\\s]+\\s+)?${escaped}\\s*\\([^;]*\\)\\s*(?:const\\s*)?(?:\\{|$)`),
+    new RegExp(`^\\s*(?:class|struct|enum)\\s+${escaped}\\b`),
+  ];
+}
+
+function symbolAtOffset(text: string, offset: number): string | null {
+  const found = [...text.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)];
+  for (const match of found) {
+    const start = match.index ?? -1;
+    const symbol = match[0] ?? '';
+    const end = start + symbol.length;
+    if (offset >= start && offset <= end) {
+      return symbol;
+    }
+  }
+  return null;
+}
+
+function symbolPointInCode(
+  root: HTMLElement,
+  at: { readonly x: number; readonly y: number },
+): { readonly side: RevisionSide; readonly path: string; readonly line: number; readonly symbol: string } | null {
+  const document = root.ownerDocument;
+  const withCaret = document as Document & {
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+    caretPositionFromPoint?: (x: number, y: number) => { readonly offsetNode: Node; readonly offset: number } | null;
+  };
+  let node: Node | null = null;
+  let offset = 0;
+  if (typeof withCaret.caretRangeFromPoint === 'function') {
+    const range = withCaret.caretRangeFromPoint(at.x, at.y);
+    if (range !== null) {
+      node = range.startContainer;
+      offset = range.startOffset;
+    }
+  } else if (typeof withCaret.caretPositionFromPoint === 'function') {
+    const position = withCaret.caretPositionFromPoint(at.x, at.y);
+    if (position !== null) {
+      node = position.offsetNode;
+      offset = position.offset;
+    }
+  }
+  if (!(node instanceof Text)) {
+    return null;
+  }
+  const row = node.parentElement?.closest('[data-sel-side][data-sel-path][data-sel-line]');
+  if (!(row instanceof HTMLElement) || !root.contains(row)) {
+    return null;
+  }
+  const sideRaw = row.dataset.selSide;
+  const path = row.dataset.selPath ?? '';
+  const lineRaw = Number.parseInt(row.dataset.selLine ?? '', 10);
+  if ((sideRaw !== 'base' && sideRaw !== 'target') || path === '' || !Number.isFinite(lineRaw) || lineRaw <= 0) {
+    return null;
+  }
+  const text = node.data;
+  const local = Math.max(0, Math.min(offset, text.length));
+  const symbol = symbolAtOffset(text, local) ?? (local > 0 ? symbolAtOffset(text, local - 1) : null);
+  if (symbol === null) {
+    return null;
+  }
+  return { side: sideRaw, path, line: lineRaw, symbol };
+}
+
+function quoteFromSymbol(hit: { readonly side: RevisionSide; readonly path: string; readonly line: number; readonly symbol: string }): Extract<SelectionQuote, { readonly kind: 'code' }> {
+  return {
+    kind: 'code',
+    text: hit.symbol,
+    segments: [{ side: hit.side, path: hit.path, start: hit.line, end: hit.line, from: 0, to: hit.symbol.length }],
+  };
+}
+
+function functionLineOf(path: string, lines: readonly string[], symbol: string, fromLine: number): number | null {
+  if (lines.length === 0) {
+    return null;
+  }
+  const patterns = definitionPatternsOf(path, symbol);
+  const inRange = Math.max(1, Math.min(fromLine, lines.length));
+  const from = inRange - 1;
+  const scan = (indexes: readonly number[]): number => {
+    for (const index of indexes) {
+      const line = lines[index] ?? '';
+      if (patterns.some((pattern) => pattern.test(line))) {
+        return index + 1;
+      }
+    }
+    return -1;
+  };
+  const upward = scan(Array.from({ length: from + 1 }, (_value, offset) => from - offset));
+  if (upward > 0) {
+    return upward;
+  }
+  const downward = scan(Array.from({ length: lines.length - from - 1 }, (_value, offset) => from + 1 + offset));
+  if (downward > 0) {
+    return downward;
+  }
+  return null;
+}
+
+function overlapsRange(aStart: number, aEnd: number, bStart: number, bEnd: number): boolean {
+  return Math.max(aStart, bStart) <= Math.min(aEnd, bEnd);
+}
+
+function walkCoverageContext(bundle: ReviewBundle, quote: Extract<SelectionQuote, { readonly kind: 'code' }>, lang: Lang): { readonly inWalk: boolean; readonly context: string } {
+  const matches: { readonly walkIndex: number; readonly walkTitle: string; readonly stepId: string; readonly stepTitle: string }[] = [];
+  for (const [walkIndex, walk] of bundle.definition.walks.entries()) {
+    for (const step of walk.steps) {
+      const hit = step.refs.some((ref) =>
+        quote.segments.some((segment) => segment.path === ref.path && segment.side === ref.side && overlapsRange(segment.start, segment.end, ref.start, ref.end)),
+      );
+      if (hit) {
+        matches.push({
+          walkIndex,
+          walkTitle: pick(walk.title, lang),
+          stepId: step.id,
+          stepTitle: pick(step.title, lang),
+        });
+      }
+    }
+  }
+  if (matches.length === 0) {
+    return { inWalk: false, context: '' };
+  }
+  const lines = matches
+    .slice(0, 5)
+    .map((match) => `- Walk ${String(match.walkIndex + 1)} "${match.walkTitle}", step ${match.stepId} "${match.stepTitle}"`)
+    .join('\n');
+  return {
+    inWalk: true,
+    context: `Related walk steps for this symbol:\n${lines}`,
+  };
+}
+
+/** Every code range the walks of this review reference, with the step that references it. */
+function walkRefsOf(
+  bundle: ReviewBundle,
+  lang: Lang,
+): readonly {
+  readonly side: RevisionSide;
+  readonly path: string;
+  readonly start: number;
+  readonly end: number;
+  readonly stepId: string;
+  readonly stepTitle: string;
+  readonly walkId: string;
+  readonly evidence: boolean;
+  readonly placeIndex: number;
+}[] {
+  return bundle.definition.walks.flatMap((walk) =>
+    walk.steps.flatMap((step) =>
+      // `refs` lists the step's places first, in order; the rest is evidence, shown at its first place.
+      step.refs.map((ref, index) => ({
+        side: ref.side,
+        path: ref.path,
+        start: ref.start,
+        end: ref.end,
+        stepId: step.id,
+        stepTitle: pick(step.title, lang),
+        walkId: walk.id,
+        evidence: ref.role === 'evidence',
+        placeIndex: index < step.places.length ? index : 0,
+      })),
+    ),
+  );
+}
+
+/** Every walk step's prepared explanation in `lang`, for Peek to show beside a definition. */
+function walkStepsOf(bundle: ReviewBundle, lang: Lang): PeekWalkStep[] {
+  return bundle.definition.walks.flatMap((walk) =>
+    walk.steps.map((step, index) => ({
+      walkId: walk.id,
+      walkTitle: pick(walk.title, lang),
+      stepId: step.id,
+      index: index + 1,
+      count: walk.steps.length,
+      title: pick(step.title, lang),
+      summary: pick(step.summary, lang),
+      body: pick(step.body, lang),
+      why: pick(step.why, lang),
+      details: step.details === undefined ? '' : pick(step.details, lang),
+    })),
+  );
+}
 
 /**
  * Where an opened code location is (Niclas's trial, 30 October 2026): the file by name and
@@ -983,6 +1194,14 @@ function OpenReview({
   }, []);
   /** Where the offer is drawn, beside the selection or in place of the context menu. */
   const [quoteOffer, setQuoteOffer] = useState<{ readonly x: number; readonly y: number; readonly menu: boolean } | null>(null);
+  /** Several places a peeked symbol is defined or declared: the person chooses where Peek goes. */
+  const [definitionPick, setDefinitionPick] = useState<{
+    readonly at: { readonly x: number; readonly y: number };
+    readonly symbol: string;
+    readonly choices: readonly DefinitionChoice[];
+    readonly open: (site: DefinitionSite) => void;
+  } | null>(null);
+  const closeDefinitionPick = useCallback(() => setDefinitionPick(null), []);
   const viewRoot = useRef<HTMLDivElement | null>(null);
   /*
    * The walk window shows no discussion of its own, but hears the review's (30 October 2026):
@@ -1240,6 +1459,46 @@ function OpenReview({
     }),
     [bundle, pair?.files, current?.step.id, lang, followStepLink],
   );
+  /*
+   * Peek asked this window to show a step: where the person was is kept, a chain of them when
+   * Peek asks again, so the way back is one click per jump and never lost to a second jump.
+   */
+  const [peekBack, setPeekBack] = useState<readonly { readonly stepId: string; readonly refIndex: number; readonly to: string; readonly from: string }[]>([]);
+  useEffect(() => {
+    if (pairBridge === undefined || typeof pairBridge.onWalkStep !== 'function' || PANEL_MODE) {
+      return;
+    }
+    return pairBridge.onWalkStep((request) => {
+      if (findStep(bundle, request.stepId) === null) {
+        return;
+      }
+      const here = latest.current.position;
+      if (here.stepId !== null && here.stepId !== request.stepId) {
+        const back = { stepId: here.stepId, refIndex: here.refIndex, to: request.stepId, from: request.from };
+        setPeekBack((stack) => (stack.length > 0 && stack[stack.length - 1]?.to === here.stepId ? [...stack, back] : [back]));
+      }
+      setStepLinkBack(null);
+      goToStep(request.stepId, request.placeIndex);
+      setNavRequest((count) => count + 1);
+    });
+  }, [pairBridge, bundle, goToStep]);
+  const peekBackTop = peekBack.length === 0 ? null : (peekBack[peekBack.length - 1] ?? null);
+  const peekBackHere = peekBackTop !== null && current?.step.id === peekBackTop.to ? peekBackTop : null;
+  // Moving on from the step Peek showed, any other way than Back, lets the way back go. Only
+  // once that step has been shown: the jump itself may take a render or two to arrive.
+  const peekBackArrived = useRef(false);
+  useEffect(() => {
+    if (peekBackTop === null || current === null) {
+      peekBackArrived.current = false;
+      return;
+    }
+    if (current.step.id === peekBackTop.to) {
+      peekBackArrived.current = true;
+    } else if (peekBackArrived.current) {
+      peekBackArrived.current = false;
+      setPeekBack([]);
+    }
+  }, [peekBackTop, current]);
   const stepLinkBackHere = stepLinkBack !== null && current?.step.id === stepLinkBack.to && state.position.away === null ? stepLinkBack : null;
 
   // Lent to the scenario hook in `ReviewView`; gone with this review.
@@ -2051,6 +2310,171 @@ function OpenReview({
     [quote, sendExplainQuote],
   );
 
+  // Where a symbol is defined in the reviewed revision, read from Git through the review's pair.
+  const definitionLookup = useMemo((): DefinitionLookup | null => {
+    if (pairBridge === undefined || pair === null) {
+      return null;
+    }
+    const { key } = pair;
+    const files = new Map<string, Promise<readonly string[] | null>>();
+    return {
+      searchPair: (side, symbol) => pairBridge.searchPair(key, side, symbol),
+      searchWorkspace: (symbol) => pairBridge.searchWorkspaceSymbol(key, symbol),
+      readWorkspaceFile: (repository, path) => {
+        const at = `workspace\0${repository}\0${path}`;
+        let read = files.get(at);
+        if (read === undefined) {
+          read = pairBridge
+            .readWorkspaceFile(repository, path)
+            .then((answer) => ('error' in answer || answer.binary || answer.text === null ? null : answer.text.split(/\r?\n/)))
+            .catch(() => null);
+          files.set(at, read);
+        }
+        return read;
+      },
+      readFile: (side, path) => {
+        const at = `${side}\0${path}`;
+        let read = files.get(at);
+        if (read === undefined) {
+          read = pairBridge
+            .readFile(key, side, path)
+            .then((answer) => ('error' in answer || answer.binary || answer.text === null ? null : answer.text.split(/\r?\n/)))
+            .catch(() => null);
+          files.set(at, read);
+        }
+        return read;
+      },
+      librarySearch: (symbol, fromPath) => pairBridge.librarySearch(symbol, fromPath),
+    };
+  }, [pairBridge, pair]);
+  const described = useRef(new Map<string, Promise<readonly string[]>>());
+  const describeSymbol = useCallback(
+    (hit: PeekHintHit): Promise<readonly string[]> => {
+      if (definitionLookup === null) {
+        return Promise.resolve([]);
+      }
+      const at = `${hit.side}\0${hit.path}\0${hit.symbol}`;
+      let lines = described.current.get(at);
+      if (lines === undefined) {
+        lines = describeDefinitions(definitionLookup, hit.side, hit.path, hit.symbol, walkRefsOf(bundle, lang));
+        described.current.set(at, lines);
+      }
+      return lines;
+    },
+    [definitionLookup, bundle, lang],
+  );
+  useEffect(() => {
+    described.current = new Map();
+  }, [definitionLookup, bundle, lang]);
+
+  const peekQuote = useCallback(
+    async (selected: SelectionQuote | null = quote, at: { readonly x: number; readonly y: number } | null = null): Promise<boolean> => {
+      setQuoteOffer(null);
+      setDefinitionPick(null);
+      if (selected === null || selected.kind !== 'code') {
+        setDiffNote('Select code with a function or symbol first.');
+        return false;
+      }
+      if (pairBridge === undefined || pair === null) {
+        setDiffNote('Peek is available only in a review tied to a revision pair.');
+        return false;
+      }
+      const first = selected.segments[0];
+      if (first === undefined) {
+        setDiffNote('Nothing to peek.');
+        return false;
+      }
+      const symbol = firstSymbolOf(selected.text);
+      if (symbol === null) {
+        setDiffNote('No symbol was found in the selected code.');
+        return false;
+      }
+      const { key } = pair;
+      const covered = walkCoverageContext(bundle, selected, lang);
+      const walkRefs = walkRefsOf(bundle, lang);
+      const open = async (site: DefinitionSite | null, localLine: number | null): Promise<boolean> => {
+        const path = site?.path ?? first.path;
+        const line = site?.line ?? localLine ?? first.start;
+        const resolved = site !== null || localLine !== null;
+        const workspaceRepository = site?.repository;
+        // Coverage is of the definition Peek shows, not of the call site the symbol was selected at.
+        const definitionInWalk =
+          resolved && workspaceRepository === undefined && walkRefs.some((ref) => ref.side === first.side && ref.path === path && line >= ref.start && line <= ref.end);
+        const answer = await pairBridge.openPeek(key, {
+          side: first.side,
+          path,
+          line,
+          symbol,
+          definitionResolved: resolved,
+          ...(workspaceRepository === undefined ? {} : { workspaceRepository }),
+          docsQuery: symbol,
+          inWalk: definitionInWalk,
+          walkRefs,
+          walkDefinitionPath: bundle.definitionPath,
+          walkSteps: walkStepsOf(bundle, lang),
+          from: { side: first.side, path: first.path, line: first.start },
+          presentation: {
+            profile,
+            ...(bundle.definition.presentation === undefined ? {} : { walkProfile: bundle.definition.presentation.profile, walkVersion: bundle.definition.presentation.version }),
+          },
+          walkContext:
+            covered.inWalk
+              ? covered.context.replace('Related walk steps for this symbol:', `Walk steps that cover the selected call site of "${symbol}" (not its definition):`)
+              : current === null
+                ? 'The selected call site is not covered by any walk step reference in this review.'
+                : `Opened from walk step ${current.step.id} "${pick(current.step.title, lang)}"; the selected call site is not covered by any walk step reference.`,
+          ...(current === null ? {} : { walkId: current.walk.id, stepId: current.step.id }),
+        });
+        setDiffNote(answer.ok ? (resolved ? '' : `Definition for "${symbol}" was not found in reviewed source. Opened the nearest call site.`) : answer.note);
+        return answer.ok;
+      };
+      if (definitionLookup !== null) {
+        const sites = await definitionSitesOf(definitionLookup, first.side, first.path, symbol);
+        if (sites.length > 1) {
+          setDefinitionPick({
+            at: at ?? { x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 3) },
+            symbol,
+            choices: definitionChoicesOf(
+              sites,
+              first.side,
+              first.path,
+              walkRefs,
+              new Set(current === null ? [] : [current.step.id]),
+              new Set(current === null ? [] : current.walk.steps.map((step) => step.id)),
+            ),
+            open: (site) => {
+              setDefinitionPick(null);
+              void open(site, null);
+            },
+          });
+          return true;
+        }
+        if (sites.length === 1) {
+          return open(sites[0] ?? null, null);
+        }
+      }
+      let localLine: number | null = null;
+      if (window.dspatchReview !== undefined) {
+        const content = await window.dspatchReview.readFile(first.side, first.path).catch(() => null);
+        if (content !== null && content.kind === 'text') {
+          localLine = functionLineOf(first.path, content.lines, symbol, first.start);
+        }
+      }
+      return open(null, localLine);
+    },
+    [quote, pairBridge, pair, current, bundle, lang, definitionLookup, profile],
+  );
+  const definitionPickView =
+    definitionPick === null ? null : (
+      <DefinitionPicker
+        at={definitionPick.at}
+        symbol={definitionPick.symbol}
+        choices={definitionPick.choices}
+        onPick={(choice) => definitionPick.open(choice.site)}
+        onClose={closeDefinitionPick}
+      />
+    );
+
   // Read what is selected now; offer the action beside it, or in place of the context menu.
   const takeSelection = useCallback(
     (menuAt: { readonly x: number; readonly y: number } | null): SelectionQuote | null => {
@@ -2076,6 +2500,22 @@ function OpenReview({
       return found.quote;
     },
     [],
+  );
+
+  const peekFromPoint = useCallback(
+    (at: { readonly x: number; readonly y: number }): boolean => {
+      const root = viewRoot.current;
+      if (root === null) {
+        return false;
+      }
+      const hit = symbolPointInCode(root, at);
+      if (hit === null) {
+        return false;
+      }
+      void peekQuote(quoteFromSymbol(hit), at);
+      return true;
+    },
+    [peekQuote],
   );
 
   useEffect(() => {
@@ -2715,7 +3155,9 @@ function OpenReview({
         </div>
     )
   );
+  const peekHint = usePeekHint(viewRoot, describeSymbol);
   const rootHandlers = {
+    ...peekHint.handlers,
     onMouseUp: (event: ReactMouseEvent<HTMLDivElement>): void => {
       if (event.button === 0 && !(event.target as Element).closest('[data-ev="walk-quote-offer"]')) {
         // After the browser has settled the selection for this release.
@@ -2728,7 +3170,19 @@ function OpenReview({
       }
     },
     onContextMenu: (event: ReactMouseEvent<HTMLDivElement>): void => {
-      if (takeSelection({ x: event.clientX, y: event.clientY }) !== null) {
+      const at = { x: event.clientX, y: event.clientY };
+      const selected = viewRoot.current?.ownerDocument.getSelection();
+      if (selected?.isCollapsed === false) {
+        if (takeSelection(at) !== null) {
+          event.preventDefault();
+        }
+        return;
+      }
+      if (peekFromPoint(at)) {
+        event.preventDefault();
+        return;
+      }
+      if (takeSelection(at) !== null) {
         event.preventDefault();
       }
     },
@@ -2741,6 +3195,7 @@ function OpenReview({
       <DiscussionActivity.Provider value={discussionActivity}>
         <div className="rv rv-panel-only" ref={viewRoot} {...rootHandlers}>
           {quoteOfferView}
+          {definitionPickView}
           <div className="rv-right-dock rv-panel-slot" ref={dockSlot} />
           {createPortal(rightPanel, panelHost)}
         </div>
@@ -2758,6 +3213,8 @@ function OpenReview({
     <DiscussionActivity.Provider value={discussionActivity}>
     <div className="rv" ref={viewRoot} {...rootHandlers}    >
       {quoteOfferView}
+      {definitionPickView}
+      {peekHint.view}
       <Header
         bundle={bundle}
         history={state.previousDefinitionHashes.length}
@@ -2920,6 +3377,32 @@ function OpenReview({
         />
 
         <main className="rv-code">
+          {peekBackHere !== null && current !== null && (
+            <div className="rv-peek-back" data-ev="peek-back" role="status">
+              <span className="rv-peek-back-text">
+                Showing {peekBackHere.to}, opened from {peekBackHere.from}.
+              </span>
+              <button
+                type="button"
+                className="rv-peek-back-button"
+                data-ev="peek-back-button"
+                onClick={() => {
+                  setPeekBack((stack) => stack.slice(0, -1));
+                  goToStep(peekBackHere.stepId, peekBackHere.refIndex);
+                  setNavRequest((count) => count + 1);
+                }}
+              >
+                ← Back to {peekBackHere.stepId}
+                {(() => {
+                  const step = findStep(bundle, peekBackHere.stepId);
+                  return step === null ? '' : ` "${pick(step.step.title, lang)}"`;
+                })()}
+              </button>
+              <button type="button" className="rv-quiet-link rv-peek-back-dismiss" data-ev="peek-back-dismiss" title="Stay here and forget the way back" onClick={() => setPeekBack([])}>
+                ×
+              </button>
+            </div>
+          )}
           {away !== null && (
             <AwayBar
               away={away}
@@ -3992,44 +4475,24 @@ function ExplanationBar({ view, stepId, words }: { readonly view: StepExplanatio
 }
 
 /** A prepared step's "Why it matters", when it says something; part of the step's base text (DSP-195). */
-function WhyItMatters({ why, title, origin }: { readonly why: string; readonly title: string; readonly origin: string }): JSX.Element | null {
-  if (why === '') return null;
-  return (
-    <>
-      <div className="rv-section-title">{title}</div>
-      <div className="rv-explanation rv-reading rv-prepared" data-ev="step-why" data-quote-source="explanation" data-quote-origin={origin}>
-        <Markdown text={why} />
-      </div>
-    </>
-  );
-}
-
 /** The deepening actions of the step's explanation, in the profile chosen; their results are in the history. */
 function ExplanationActions({ view, selectedText, words }: { readonly view: StepExplanationView; readonly selectedText: string; readonly words: ReviewWords }): JSX.Element {
   const waiting = view.history.pending !== null;
   return (
-    <div className="rv-deepen">
-      <div className="rv-deepen-actions">
-        <button type="button" data-ev="step-tell-more" disabled={waiting} onClick={view.onMore}>
-          {words.profiles.more}
-        </button>
-        <button type="button" data-ev="step-explain-simpler" disabled={waiting} onClick={view.onSimpler}>
-          {words.profiles.simpler}
-        </button>
-        <button
-          type="button"
-          data-ev="step-explain-this"
-          disabled={waiting || selectedText.trim() === ''}
-          title={selectedText.trim() === '' ? words.profiles.selectFirst : `${words.profiles.explainThis}: "${selectedText.slice(0, 80)}"`}
-          onClick={() => view.onExplainThis(selectedText.trim())}
-        >
-          {words.profiles.explainThis}
-        </button>
-        <button type="button" className="rv-quiet" data-ev="step-continue-discussion" title={words.profiles.askAboutHint} onClick={view.onContinue}>
-          {words.profiles.askAbout}
-        </button>
-      </div>
-    </div>
+    <ExplanationActionsRow
+      waiting={waiting}
+      selectedText={selectedText}
+      moreLabel={words.profiles.more}
+      simplerLabel={words.profiles.simpler}
+      explainThisLabel={words.profiles.explainThis}
+      askLabel={words.profiles.askAbout}
+      askTitle={words.profiles.askAboutHint}
+      selectFirstTitle={words.profiles.selectFirst}
+      onMore={view.onMore}
+      onSimpler={view.onSimpler}
+      onExplainThis={view.onExplainThis}
+      onAsk={view.onContinue}
+    />
   );
 }
 
@@ -4289,32 +4752,15 @@ function StepPanel({
           <DiscussionAnswer answer={asAnswer(generated)} onShow={onOpenEvidence} />
         </div>
       ) : (
-        <div className="rv-walk-explanation" data-ev="step-prepared-explanation">
-          {/* DSP-199: an Essentials walk from instruction version 12 on has no summary above its short part: the body is the summary. */}
-          {pick(step.summary, lang) !== '' && !(walkPresentation?.profile === 'essens' && walkPresentation.version >= 12) && (
-            <p className="rv-summary" data-quote-source="explanation" data-quote-origin={origin}>
-              <Inline text={pick(step.summary, lang)} />
-            </p>
-          )}
-          {/* DSP-181: a walk prepared in a profile may carry a deepening, read behind Show more as an answer's is.
-              DSP-195: "Why it matters" is base text, so it is read before the Show more control, not after it. */}
-          {step.details !== undefined && pick(step.details, lang) !== '' ? (
-            <div className="rv-explanation rv-reading rv-prepared" data-quote-source="explanation" data-quote-origin={origin}>
-              <ShortThenMore
-                short={pick(step.body, lang)}
-                base={<WhyItMatters why={pick(step.why, lang)} title={words.whyItMatters} origin={origin} />}
-                details={pick(step.details, lang)}
-              />
-            </div>
-          ) : (
-            <>
-              <div className="rv-explanation rv-reading rv-prepared" data-quote-source="explanation" data-quote-origin={origin}>
-                <Markdown text={pick(step.body, lang)} />
-              </div>
-              <WhyItMatters why={pick(step.why, lang)} title={words.whyItMatters} origin={origin} />
-            </>
-          )}
-        </div>
+        <PreparedStepExplanation
+          summary={pick(step.summary, lang)}
+          body={pick(step.body, lang)}
+          why={pick(step.why, lang)}
+          details={step.details === undefined ? '' : pick(step.details, lang)}
+          whyTitle={words.whyItMatters}
+          origin={origin}
+          walkPresentation={walkPresentation}
+        />
       )}
       {/* DSP-175: code from other repositories of the workspace, read as context; never covered. */}
       <WalkContextPlaces step={step} lang={lang} />

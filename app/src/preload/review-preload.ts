@@ -10,7 +10,7 @@ import type {
   RevisionSide,
 } from '../shared/review-model';
 import type { ReviewDiscussionBridge, ReviewDiscussionEvent } from '../shared/review-discussion';
-import type { DiffLocation, PairChangedEvent, PanelAction, PanelFollow, PanelState, ReviewPairBridge, ReviewPanelBridge } from '../shared/review-pair';
+import type { DiffLocation, PairChangedEvent, PanelAction, PanelFollow, PanelState, ReviewPairBridge, ReviewPanelBridge, WalkStepRequest } from '../shared/review-pair';
 import type { WalkLoopRunEvent } from '../shared/walk-loop-view';
 
 /**
@@ -44,8 +44,10 @@ try {
 
 const reviewBridge: ReviewBridge = {
   initial: () => ipcRenderer.invoke('dspatch:review-initial') as Promise<ReviewOpenOutcome>,
+  peekStart: () => ipcRenderer.invoke('dspatch:review-peek-start') as ReturnType<ReviewBridge['peekStart']>,
   choose: () => ipcRenderer.invoke('dspatch:review-choose') as Promise<ReviewOpenOutcome>,
   reread: () => ipcRenderer.invoke('dspatch:review-reread') as Promise<ReviewOpenOutcome>,
+  resize: (width, height) => ipcRenderer.invoke('dspatch:review-resize', width, height) as ReturnType<ReviewBridge['resize']>,
   readFile: (side: RevisionSide, filePath: string) =>
     ipcRenderer.invoke('dspatch:review-read-file', side, filePath) as Promise<ReviewFileOutcome>,
   listFiles: (side: RevisionSide) =>
@@ -114,6 +116,18 @@ const pairBridge: ReviewPairBridge = {
     ipcRenderer.invoke('dspatch:review-pair-read-file', key, side, filePath) as ReturnType<ReviewPairBridge['readFile']>,
   readContextFile: (key, repository, filePath, commit) =>
     ipcRenderer.invoke('dspatch:review-pair-read-context-file', key, repository, filePath, commit) as ReturnType<ReviewPairBridge['readContextFile']>,
+  workspaceSearch: (query) =>
+    ipcRenderer.invoke('dspatch:review-pair-workspace-search', query) as ReturnType<ReviewPairBridge['workspaceSearch']>,
+  searchPair: (key, side, symbol) =>
+    ipcRenderer.invoke('dspatch:review-pair-search-pair', key, side, symbol) as ReturnType<ReviewPairBridge['searchPair']>,
+  searchWorkspaceSymbol: (key, symbol) =>
+    ipcRenderer.invoke('dspatch:review-pair-search-workspace-symbol', key, symbol) as ReturnType<ReviewPairBridge['searchWorkspaceSymbol']>,
+  readWorkspaceFile: (repository, filePath) =>
+    ipcRenderer.invoke('dspatch:review-pair-read-workspace-file', repository, filePath) as ReturnType<ReviewPairBridge['readWorkspaceFile']>,
+  librarySearch: (symbol, fromPath) =>
+    ipcRenderer.invoke('dspatch:review-pair-library-search', symbol, fromPath) as ReturnType<ReviewPairBridge['librarySearch']>,
+  readLibraryFile: (filePath) =>
+    ipcRenderer.invoke('dspatch:review-pair-read-library-file', filePath) as ReturnType<ReviewPairBridge['readLibraryFile']>,
   state: (key) => ipcRenderer.invoke('dspatch:review-pair-state', key) as ReturnType<ReviewPairBridge['state']>,
   mark: (key, request) => ipcRenderer.invoke('dspatch:review-pair-mark', key, request) as ReturnType<ReviewPairBridge['mark']>,
   savePosition: (key, position) =>
@@ -138,6 +152,7 @@ const pairBridge: ReviewPairBridge = {
   walkLoopRunView: (key, jobId) =>
     ipcRenderer.invoke('dspatch:review-pair-walk-loop-run-view', key, jobId) as ReturnType<ReviewPairBridge['walkLoopRunView']>,
   openFollow: (key, jobId) => ipcRenderer.invoke('dspatch:review-pair-open-follow', key, jobId) as ReturnType<ReviewPairBridge['openFollow']>,
+  openPeek: (key, request) => ipcRenderer.invoke('dspatch:review-pair-open-peek', key, request) as ReturnType<ReviewPairBridge['openPeek']>,
   onRunEvent: (listener) => {
     const handler = (_event: unknown, payload: WalkLoopRunEvent): void => {
       listener(payload);
@@ -163,6 +178,17 @@ const pairBridge: ReviewPairBridge = {
     ipcRenderer.on('dspatch:review-pair-navigate', handler);
     return () => {
       ipcRenderer.removeListener('dspatch:review-pair-navigate', handler);
+    };
+  },
+  showWalkStep: (key, definitionPath, request) =>
+    ipcRenderer.invoke('dspatch:review-pair-show-walk-step', key, definitionPath, request) as ReturnType<ReviewPairBridge['showWalkStep']>,
+  onWalkStep: (listener) => {
+    const handler = (_event: unknown, payload: WalkStepRequest): void => {
+      listener(payload);
+    };
+    ipcRenderer.on('dspatch:review-pair-walk-step', handler);
+    return () => {
+      ipcRenderer.removeListener('dspatch:review-pair-walk-step', handler);
     };
   },
 };
@@ -227,4 +253,5 @@ contextBridge.exposeInMainWorld('dspatchHost', {
   browseDone: (chosen: string | null) => {
     ipcRenderer.send('dspatch:host-browse-done', chosen);
   },
+  openLink: (url: string) => ipcRenderer.invoke('dspatch:open-link', url) as Promise<void>,
 } satisfies HostLinkBridge);
