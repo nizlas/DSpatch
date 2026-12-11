@@ -45,9 +45,9 @@ DSpatch should remain fully usable as a standalone desktop tool, while allowing 
 - Any plugin mode should be additive: open/sync reviews, ask/explain from selection, and publish comments without requiring users to leave their editor.
 - Cursor and Claude workflows must continue to work without VS Code-specific dependencies.
 
-## Unreleased changes on `main`
+## Review updates in 1.2.0
 
-The following review UX updates are implemented in the current branch state and are not yet in a published release:
+The following review UX updates are included in [version 1.2.0](docs/releases/v1.2.0.md):
 
 - **Ask from selected code now focuses the discussion composer automatically** when discussion is opened.
 - **Explain this now sends immediately** (as a normal discussion question) instead of only prefilling draft text.

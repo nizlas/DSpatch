@@ -1,8 +1,13 @@
 # Build installers and host packages from one commit. Manual runs keep artifacts;
-# version tags publish the matching packages and checksums as a GitHub release.
+# version tags or an explicit manual publication publish matching packages and checksums.
 name: package
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a Linux release using the version in app/package.json
+        type: boolean
+        default: false
   push:
     tags:
       - 'v*'
@@ -25,7 +30,7 @@ jobs:
       - run: npm run package:host -- --platform linux
         working-directory: app
       - run: node scripts/build-host-package.mjs --platform win32
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && !inputs.publish
         working-directory: app
       - run: npm run package:client -- --linux deb --x64
         working-directory: app
@@ -57,7 +62,7 @@ jobs:
             app/release/host/
             app/release/trial-standalone/
   windows-installer:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.publish
     needs: hosts-and-deb
     runs-on: windows-latest
     steps:
@@ -79,7 +84,7 @@ jobs:
           path: app/release/*.exe
 
   publish-release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
     needs: [hosts-and-deb]
     runs-on: ubuntu-24.04
     permissions:
@@ -93,19 +98,50 @@ jobs:
         with:
           name: linux
           path: app/release
+      - name: Resolve release version
+        id: version
+        env:
+          REQUESTED_TAG: ${{ github.ref_name }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const { version } = require('./app/package.json');
+          if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error('Invalid release version');
+          const tag = `v${version}`;
+          if (process.env.IS_TAG === 'true' && process.env.REQUESTED_TAG !== tag) throw new Error('Tag and package version differ');
+          if (!fs.existsSync(`docs/releases/${tag}.md`)) throw new Error('Release notes are missing');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\n`);
+          NODE
       - name: Validate release version
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
         run: node -e 'const {version} = require("./app/package.json"); if (process.env.RELEASE_TAG !== `v${version}`) throw new Error("Tag and package version differ");'
       - run: node scripts/stage-release.mjs --linux-only
         working-directory: app
       - name: Publish installers, hosts and checksums
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_COMMIT: ${{ github.sha }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
         run: |
+          set -euo pipefail
           extra=()
+          if [[ "$IS_TAG" == 'true' ]]; then
+            extra+=(--verify-tag)
+          else
+            # Refuse reuse of an existing tag: the assets must describe this exact build.
+            if git ls-remote --exit-code origin "refs/tags/$RELEASE_TAG" > /dev/null; then
+              echo "Tag $RELEASE_TAG already exists; use the tagged workflow." >&2
+              exit 1
+            else
+              status=$?
+              if [[ "$status" != 2 ]]; then exit "$status"; fi
+            fi
+            extra+=(--target "$RELEASE_COMMIT")
+          fi
           if [[ "$RELEASE_TAG" == *-* ]]; then extra+=(--prerelease); fi
           gh release create "$RELEASE_TAG" app/release/stage-"$RELEASE_TAG"/* \
-            --verify-tag --title "DSpatch $RELEASE_TAG" \
+            --title "DSpatch $RELEASE_TAG" \
             --notes-file "docs/releases/$RELEASE_TAG.md" "${extra[@]}"
